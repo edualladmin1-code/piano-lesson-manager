@@ -1,0 +1,17 @@
+{
+  "name": "아뜰리에 피아노 — 개인 레슨 관리",
+  "short_name": "피아노 레슨",
+  "description": "피아노 개인 레슨 학생, 수업 횟수, 수강료 납부, 월별 수익 관리",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF8F5",
+  "theme_color": "#8B6B43",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

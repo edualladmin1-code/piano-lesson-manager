@@ -1,0 +1,10 @@
+{
+  "name": "piano-lesson-manager",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "피아노 개인 레슨 학생·출석·수강료·수익 관리 웹앱 (Vercel + Supabase)",
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
