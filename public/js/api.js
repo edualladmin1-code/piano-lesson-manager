@@ -1,6 +1,6 @@
 import { buildDemoSeed } from './utils.js';
 
-const DEMO_STORAGE_KEY = 'atelier_piano_demo_db_v1';
+const DEMO_STORAGE_KEY = 'atelier_piano_demo_db_v2';
 
 let demoMode = false;
 
@@ -42,7 +42,7 @@ function ensureDemoDb() {
       if (parsed && Array.isArray(parsed.students)) return parsed;
     }
   } catch {
-    // ignore storage parse error
+    // ignore
   }
   return resetDemoData();
 }
@@ -85,7 +85,6 @@ export async function checkAuthStatus() {
     const res = await fetch('/api/auth', { credentials: 'same-origin' });
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
-      // Static local preview without Vercel Functions
       return { apiAvailable: false, configured: false, authenticated: false };
     }
     const data = await res.json();
@@ -136,8 +135,9 @@ export async function createStudent(payload) {
       lesson_time: '',
       lesson_duration: 40,
       lessons_per_cycle: 4,
-      monthly_fee: 150000,
+      monthly_fee: 160000,
       payment_day: 1,
+      initial_credit_lessons: 0,
       textbook: '',
       memo: '',
       color: '#8B6B43',
@@ -197,9 +197,7 @@ export async function getLessons(params = {}) {
         if (params.student_id && l.student_id !== params.student_id) return false;
         return true;
       })
-      .sort((a, b) =>
-        `${a.lesson_date} ${a.lesson_time}`.localeCompare(`${b.lesson_date} ${b.lesson_time}`)
-      );
+      .sort((a, b) => `${a.lesson_date} ${a.lesson_time}`.localeCompare(`${b.lesson_date} ${b.lesson_time}`));
   }
   const qs = new URLSearchParams();
   if (params.month) qs.set('month', params.month);
@@ -283,17 +281,19 @@ export async function deleteLesson(id) {
   return true;
 }
 
-// ---------------- Payments ----------------
+// ---------------- Payments (Prepaid Cycles) ----------------
 
 export async function getPayments(params = {}) {
   if (demoMode) {
     const db = ensureDemoDb();
-    return db.payments.filter((p) => {
-      if (params.month && p.billing_month !== params.month) return false;
-      if (params.year && !p.billing_month.startsWith(`${params.year}-`)) return false;
-      if (params.student_id && p.student_id !== params.student_id) return false;
-      return true;
-    });
+    return db.payments
+      .filter((p) => {
+        if (params.month && p.billing_month !== params.month) return false;
+        if (params.year && !p.billing_month.startsWith(`${params.year}-`)) return false;
+        if (params.student_id && p.student_id !== params.student_id) return false;
+        return true;
+      })
+      .sort((a, b) => (b.paid_at || b.billing_month || '').localeCompare(a.paid_at || a.billing_month || ''));
   }
   const qs = new URLSearchParams();
   if (params.month) qs.set('month', params.month);
@@ -304,23 +304,17 @@ export async function getPayments(params = {}) {
   return data.payments || [];
 }
 
-export async function upsertPayment(payload) {
+export async function createPayment(payload) {
   if (demoMode) {
     const db = ensureDemoDb();
-    const idx = db.payments.findIndex(
-      (p) => p.student_id === payload.student_id && p.billing_month === payload.billing_month
-    );
-    if (idx >= 0) {
-      db.payments[idx] = { ...db.payments[idx], ...payload };
-      saveDemoDb(db);
-      return db.payments[idx];
-    }
     const created = {
       id: makeUuid(),
       expected_amount: 0,
       paid_amount: 0,
-      status: 'unpaid',
-      paid_at: null,
+      lessons_added: 4,
+      cycle_number: 1,
+      status: 'paid',
+      paid_at: new Date().toISOString().slice(0, 10),
       payment_method: 'transfer',
       memo: '',
       ...payload
@@ -334,4 +328,31 @@ export async function upsertPayment(payload) {
     body: JSON.stringify(payload)
   });
   return data.payment;
+}
+
+export async function updatePayment(id, payload) {
+  if (demoMode) {
+    const db = ensureDemoDb();
+    const idx = db.payments.findIndex((p) => p.id === id);
+    if (idx === -1) throw new Error('입금 기록을 찾을 수 없습니다.');
+    db.payments[idx] = { ...db.payments[idx], ...payload };
+    saveDemoDb(db);
+    return db.payments[idx];
+  }
+  const data = await fetchJson('/api/payments', {
+    method: 'PATCH',
+    body: JSON.stringify({ id, ...payload })
+  });
+  return data.payment;
+}
+
+export async function deletePayment(id) {
+  if (demoMode) {
+    const db = ensureDemoDb();
+    db.payments = db.payments.filter((p) => p.id !== id);
+    saveDemoDb(db);
+    return true;
+  }
+  await fetchJson(`/api/payments?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+  return true;
 }

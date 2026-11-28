@@ -20,8 +20,8 @@ export const LESSON_STATUS_LABELS = {
 };
 
 export const PAYMENT_STATUS_LABELS = {
-  paid: '납부 완료',
-  partial: '부분 납부',
+  paid: '입금 완료',
+  partial: '부분 입금',
   unpaid: '미납'
 };
 
@@ -85,9 +85,13 @@ export function formatCurrencyShort(amount) {
 }
 
 export function formatSchedule(days = [], time = '') {
-  const dayText = Array.isArray(days) && days.length > 0
-    ? days.map((d) => DAY_NAMES[d]).filter(Boolean).join('·')
-    : '요일 미정';
+  const dayText =
+    Array.isArray(days) && days.length > 0
+      ? days
+          .map((d) => DAY_NAMES[d])
+          .filter(Boolean)
+          .join('·')
+      : '요일 미정';
   return time ? `${dayText} ${time}` : dayText;
 }
 
@@ -110,7 +114,6 @@ export function getMonthCalendarDays(ym) {
 
   const cells = [];
 
-  // Previous month tail
   for (let i = startDow - 1; i >= 0; i--) {
     const day = prevMonthDays - i;
     const prevYm = shiftMonth(ym, -1);
@@ -121,7 +124,6 @@ export function getMonthCalendarDays(ym) {
     });
   }
 
-  // Current month
   for (let day = 1; day <= daysInMonth; day++) {
     cells.push({
       dateStr: `${ym}-${pad2(day)}`,
@@ -130,7 +132,6 @@ export function getMonthCalendarDays(ym) {
     });
   }
 
-  // Next month head to fill complete weeks
   const nextYm = shiftMonth(ym, 1);
   let nextDay = 1;
   while (cells.length % 7 !== 0) {
@@ -166,6 +167,71 @@ export function isLessonCounted(lesson) {
   return lesson.status === 'completed' || lesson.status === 'makeup';
 }
 
+/**
+ * 선불 회차제 기준 학생의 누적 충전/소진/잔여 횟수를 계산합니다.
+ * 월이 바뀌어도 끊기지 않고 이어서 계산됩니다.
+ */
+export function computeStudentCredit(student, allLessons, allPayments) {
+  const cycle = Math.max(1, Number(student.lessons_per_cycle) || 4);
+  const initialCredit = Number(student.initial_credit_lessons) || 0;
+
+  const studentPayments = allPayments
+    .filter((p) => p.student_id === student.id && p.status !== 'unpaid')
+    .sort((a, b) => (b.paid_at || b.billing_month || '').localeCompare(a.paid_at || a.billing_month || ''));
+
+  const paidLessons = studentPayments.reduce((sum, p) => {
+    const added = p.lessons_added !== undefined && p.lessons_added !== null ? Number(p.lessons_added) : cycle;
+    return sum + (Number.isFinite(added) ? added : cycle);
+  }, 0);
+
+  const totalCredited = initialCredit + paidLessons;
+  const totalCompleted = allLessons.filter((l) => l.student_id === student.id && isLessonCounted(l)).length;
+  const remaining = totalCredited - totalCompleted;
+
+  let level = 'ok';
+  let statusText = `잔여 ${remaining}회`;
+  let badgeClass = 'badge-paid';
+
+  if (remaining < 0) {
+    level = 'overdue';
+    statusText = `선불 미납 (${Math.abs(remaining)}회 초과)`;
+    badgeClass = 'badge-unpaid';
+  } else if (remaining === 0) {
+    level = 'due';
+    statusText = '소진 완료 · 납부 필요';
+    badgeClass = 'badge-unpaid';
+  } else if (remaining === 1) {
+    level = 'soon';
+    statusText = '잔여 1회 · 곧 납부';
+    badgeClass = 'badge-partial';
+  }
+
+  let inCycleDone = cycle;
+  let inCyclePct = 100;
+  if (remaining > 0) {
+    const inCycleRemaining = ((remaining - 1) % cycle) + 1;
+    inCycleDone = cycle - inCycleRemaining;
+    inCyclePct = Math.round((inCycleDone / cycle) * 100);
+  }
+
+  return {
+    cycle,
+    totalCredited,
+    totalCompleted,
+    remaining,
+    level,
+    statusText,
+    badgeClass,
+    inCycleDone,
+    inCyclePct,
+    needsPayment: remaining <= 0,
+    soonDue: remaining === 1,
+    paymentCount: studentPayments.length,
+    nextCycleNumber: studentPayments.length + 1,
+    lastPayment: studentPayments[0] || null
+  };
+}
+
 export function buildDemoSeed() {
   const today = getTodayStr();
   const currentMonth = today.slice(0, 7);
@@ -184,9 +250,9 @@ export function buildDemoSeed() {
       lesson_duration: 40,
       lessons_per_cycle: 4,
       monthly_fee: 160000,
-      payment_day: 1,
+      initial_credit_lessons: 0,
       textbook: '체르니 100 · 소나티네 1권',
-      memo: '오른손 트릴 연습 집중 중, 콩쿠르 준비 고려',
+      memo: '오른손 트릴 연습 집중 중 (잔여 1회 · 곧 다음 선불 안내)',
       color: '#8B6B43',
       status: 'active',
       started_at: `${prev2Month}-02`
@@ -201,9 +267,9 @@ export function buildDemoSeed() {
       lesson_duration: 40,
       lessons_per_cycle: 8,
       monthly_fee: 260000,
-      payment_day: 5,
+      initial_credit_lessons: 0,
       textbook: '바이엘 하권 85번',
-      memo: '박자감 좋음, 왼손 코드 반주 연습 중',
+      memo: '주 2회 8회권 선불 진행 중',
       color: '#2D7A5E',
       status: 'active',
       started_at: `${prev2Month}-05`
@@ -218,9 +284,9 @@ export function buildDemoSeed() {
       lesson_duration: 50,
       lessons_per_cycle: 4,
       monthly_fee: 200000,
-      payment_day: 10,
+      initial_credit_lessons: 0,
       textbook: '성인 취미 · 이루마 / 지브리 OST',
-      memo: '직장인 취미반, 페달링 연습 진행 중',
+      memo: '4회 소진 완료 → 오늘 수업 전 다음 4회 선불 입금 예정',
       color: '#4B659A',
       status: 'active',
       started_at: `${prevMonth}-01`
@@ -235,16 +301,31 @@ export function buildDemoSeed() {
       lesson_duration: 40,
       lessons_per_cycle: 4,
       monthly_fee: 150000,
-      payment_day: 1,
+      initial_credit_lessons: 0,
       textbook: '어드벤처 2A',
-      memo: '수업 집중력 우수',
+      memo: '4회 끝나고 1회 먼저 수업함 (선불 입금 대기)',
       color: '#B06A4B',
       status: 'active',
       started_at: `${prev2Month}-10`
     }
   ];
 
+  // 김서윤: 4회 결제 완료, 완료 3회 -> 잔여 1회 (곧 납부)
+  // 이도현: 8회 결제 완료, 완료 3회 -> 잔여 5회 (여유)
+  // 박지아: 4회 결제 완료, 완료 4회 -> 잔여 0회 (소진 완료 · 납부 필요)
+  // 최민준: 4회 결제 완료, 완료 5회 -> 잔여 -1회 (선불 미납 · 1회 초과)
   const lessons = [
+    // 김서윤 (전달 1회 + 이번 달 2회 = 3회 완료, 월 넘김 연속 카운트 예시!)
+    {
+      id: 'a1011111-1111-4111-8111-111111111111',
+      student_id: students[0].id,
+      lesson_date: `${prevMonth}-26`,
+      lesson_time: '15:30',
+      billing_month: prevMonth,
+      status: 'completed',
+      counts_toward_cycle: true,
+      memo: '체르니 100 31번 통과'
+    },
     {
       id: 'a1111111-1111-4111-8111-111111111111',
       student_id: students[0].id,
@@ -273,20 +354,11 @@ export function buildDemoSeed() {
       billing_month: currentMonth,
       status: 'scheduled',
       counts_toward_cycle: true,
-      memo: '트릴 속도 올리기 체크 예정'
+      memo: '이번 회차 4번째(마지막) 수업 예정'
     },
+    // 이도현 (8회 중 3회 완료 -> 잔여 5회)
     {
-      id: 'a4444444-4444-4444-8444-444444444444',
-      student_id: students[2].id,
-      lesson_date: today,
-      lesson_time: '19:00',
-      billing_month: currentMonth,
-      status: 'scheduled',
-      counts_toward_cycle: true,
-      memo: '하울의 움직이는 성 중반부'
-    },
-    {
-      id: 'a5555555-5555-4555-8555-555555555555',
+      id: 'a5111111-5555-4555-8555-555555555555',
       student_id: students[1].id,
       lesson_date: `${currentMonth}-05`,
       lesson_time: '16:30',
@@ -296,19 +368,101 @@ export function buildDemoSeed() {
       memo: '바이엘 84번 완료'
     },
     {
-      id: 'a6666666-6666-4666-8666-666666666666',
-      student_id: students[3].id,
-      lesson_date: `${currentMonth}-06`,
-      lesson_time: '14:30',
+      id: 'a5222222-5555-4555-8555-555555555555',
+      student_id: students[1].id,
+      lesson_date: `${currentMonth}-08`,
+      lesson_time: '16:30',
       billing_month: currentMonth,
+      status: 'completed',
+      counts_toward_cycle: true,
+      memo: '바이엘 85번 왼손 연습'
+    },
+    {
+      id: 'a5333333-5555-4555-8555-555555555555',
+      student_id: students[1].id,
+      lesson_date: `${currentMonth}-12`,
+      lesson_time: '16:30',
+      billing_month: currentMonth,
+      status: 'completed',
+      counts_toward_cycle: true,
+      memo: '바이엘 85번 양손 완성'
+    },
+    // 박지아 (4회 중 4회 완료 -> 잔여 0회, 오늘 예정 1건)
+    {
+      id: 'a4011111-4444-4444-8444-444444444444',
+      student_id: students[2].id,
+      lesson_date: `${prevMonth}-20`,
+      lesson_time: '19:00',
+      billing_month: prevMonth,
+      status: 'completed',
+      counts_toward_cycle: true,
+      memo: '하울의 움직이는 성 도입부'
+    },
+    {
+      id: 'a4022222-4444-4444-8444-444444444444',
+      student_id: students[2].id,
+      lesson_date: `${prevMonth}-27`,
+      lesson_time: '19:00',
+      billing_month: prevMonth,
+      status: 'completed',
+      counts_toward_cycle: true,
+      memo: '중반부 왼손 아르페지오'
+    },
+    {
+      id: 'a4033333-4444-4444-8444-444444444444',
+      student_id: students[2].id,
+      lesson_date: `${currentMonth}-07`,
+      lesson_time: '19:00',
+      billing_month: currentMonth,
+      status: 'completed',
+      counts_toward_cycle: true,
+      memo: '페달링 타이밍 교정'
+    },
+    {
+      id: 'a4044444-4444-4444-8444-444444444444',
+      student_id: students[2].id,
+      lesson_date: `${currentMonth}-14`,
+      lesson_time: '19:00',
+      billing_month: currentMonth,
+      status: 'completed',
+      counts_toward_cycle: true,
+      memo: '4회 소진 완료!'
+    },
+    {
+      id: 'a4444444-4444-4444-8444-444444444444',
+      student_id: students[2].id,
+      lesson_date: today,
+      lesson_time: '19:00',
+      billing_month: currentMonth,
+      status: 'scheduled',
+      counts_toward_cycle: true,
+      memo: '새 회차 시작 예정 (선불 납부 안내)'
+    },
+    // 최민준 (4회 결제 후 5회 완료 -> 1회 초과 미납!)
+    {
+      id: 'a6111111-6666-4666-8666-666666666666',
+      student_id: students[3].id,
+      lesson_date: `${prevMonth}-22`,
+      lesson_time: '14:30',
+      billing_month: prevMonth,
+      status: 'completed',
+      counts_toward_cycle: true,
+      memo: '어드벤처 2A 20쪽'
+    },
+    {
+      id: 'a6222222-6666-4666-8666-666666666666',
+      student_id: students[3].id,
+      lesson_date: `${prevMonth}-29`,
+      lesson_time: '14:30',
+      billing_month: prevMonth,
       status: 'completed',
       counts_toward_cycle: true,
       memo: '어드벤처 2A 24쪽'
     },
     {
-      id: 'a7777777-7777-4777-8777-777777777777',
+      id: 'a6333333-6666-4666-8666-666666666666',
       student_id: students[3].id,
-      lesson_date: `${currentMonth}-13`,
+      lesson_date: `${currentMonth}-06`,
       lesson_time: '14:30',
       billing_month: currentMonth,
       status: 'completed',
@@ -316,24 +470,24 @@ export function buildDemoSeed() {
       memo: '어드벤처 2A 28쪽'
     },
     {
-      id: 'a8888888-8888-4888-8888-888888888888',
+      id: 'a6444444-6666-4666-8666-666666666666',
+      student_id: students[3].id,
+      lesson_date: `${currentMonth}-13`,
+      lesson_time: '14:30',
+      billing_month: currentMonth,
+      status: 'completed',
+      counts_toward_cycle: true,
+      memo: '4회 소진 완료'
+    },
+    {
+      id: 'a6555555-6666-4666-8666-666666666666',
       student_id: students[3].id,
       lesson_date: `${currentMonth}-20`,
       lesson_time: '14:30',
       billing_month: currentMonth,
       status: 'completed',
       counts_toward_cycle: true,
-      memo: '어드벤처 2A 31쪽'
-    },
-    {
-      id: 'a9999999-9999-4999-8999-999999999999',
-      student_id: students[3].id,
-      lesson_date: `${currentMonth}-27`,
-      lesson_time: '14:30',
-      billing_month: currentMonth,
-      status: 'completed',
-      counts_toward_cycle: true,
-      memo: '4회차 완료! 다음 달 교재 변경 예정'
+      memo: '새 회차 1번째 수업 (선불 입금 대기)'
     }
   ];
 
@@ -341,124 +495,54 @@ export function buildDemoSeed() {
     {
       id: 'p1111111-1111-4111-8111-111111111111',
       student_id: students[0].id,
-      billing_month: currentMonth,
+      billing_month: prevMonth,
       expected_amount: 160000,
       paid_amount: 160000,
+      lessons_added: 4,
+      cycle_number: 1,
       status: 'paid',
-      paid_at: `${currentMonth}-02`,
+      paid_at: `${prevMonth}-24`,
       payment_method: 'transfer',
-      memo: '어머니 계좌이체'
+      memo: '1회차 4회 선불 입금'
     },
     {
       id: 'p2222222-2222-4222-8222-222222222222',
       student_id: students[1].id,
       billing_month: currentMonth,
       expected_amount: 260000,
-      paid_amount: 0,
-      status: 'unpaid',
-      paid_at: null,
+      paid_amount: 260000,
+      lessons_added: 8,
+      cycle_number: 1,
+      status: 'paid',
+      paid_at: `${currentMonth}-03`,
       payment_method: 'transfer',
-      memo: ''
+      memo: '8회권 선불 계좌이체'
     },
     {
       id: 'p3333333-3333-4333-8333-333333333333',
       student_id: students[2].id,
-      billing_month: currentMonth,
+      billing_month: prevMonth,
       expected_amount: 200000,
       paid_amount: 200000,
+      lessons_added: 4,
+      cycle_number: 1,
       status: 'paid',
-      paid_at: `${currentMonth}-08`,
+      paid_at: `${prevMonth}-18`,
       payment_method: 'transfer',
-      memo: ''
+      memo: '1회차 4회 선불'
     },
     {
       id: 'p4444444-4444-4444-8444-444444444444',
       student_id: students[3].id,
-      billing_month: currentMonth,
-      expected_amount: 150000,
-      paid_amount: 0,
-      status: 'unpaid',
-      paid_at: null,
-      payment_method: 'transfer',
-      memo: ''
-    },
-    // Previous months for revenue report chart
-    {
-      id: 'p5555555-5555-4555-8555-555555555555',
-      student_id: students[0].id,
-      billing_month: prevMonth,
-      expected_amount: 160000,
-      paid_amount: 160000,
-      status: 'paid',
-      paid_at: `${prevMonth}-02`,
-      payment_method: 'transfer',
-      memo: ''
-    },
-    {
-      id: 'p6666666-6666-4666-8666-666666666666',
-      student_id: students[1].id,
-      billing_month: prevMonth,
-      expected_amount: 260000,
-      paid_amount: 260000,
-      status: 'paid',
-      paid_at: `${prevMonth}-05`,
-      payment_method: 'transfer',
-      memo: ''
-    },
-    {
-      id: 'p7777777-7777-4777-8777-777777777777',
-      student_id: students[2].id,
-      billing_month: prevMonth,
-      expected_amount: 200000,
-      paid_amount: 200000,
-      status: 'paid',
-      paid_at: `${prevMonth}-10`,
-      payment_method: 'transfer',
-      memo: ''
-    },
-    {
-      id: 'p8888888-8888-4888-8888-888888888888',
-      student_id: students[3].id,
       billing_month: prevMonth,
       expected_amount: 150000,
       paid_amount: 150000,
+      lessons_added: 4,
+      cycle_number: 1,
       status: 'paid',
-      paid_at: `${prevMonth}-03`,
+      paid_at: `${prevMonth}-20`,
       payment_method: 'cash',
-      memo: ''
-    },
-    {
-      id: 'p9999999-9999-4999-8999-999999999999',
-      student_id: students[0].id,
-      billing_month: prev2Month,
-      expected_amount: 160000,
-      paid_amount: 160000,
-      status: 'paid',
-      paid_at: `${prev2Month}-02`,
-      payment_method: 'transfer',
-      memo: ''
-    },
-    {
-      id: 'paaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-      student_id: students[1].id,
-      billing_month: prev2Month,
-      expected_amount: 260000,
-      paid_amount: 260000,
-      status: 'paid',
-      paid_at: `${prev2Month}-05`,
-      payment_method: 'transfer',
-      memo: ''
-    },
-    {
-      id: 'pbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-      student_id: students[3].id,
-      billing_month: prev2Month,
-      expected_amount: 150000,
-      paid_amount: 150000,
-      status: 'paid',
-      paid_at: `${prev2Month}-11`,
-      payment_method: 'transfer',
-      memo: ''
+      memo: '1회차 4회 선불'
     }
   ];
 

@@ -15,26 +15,29 @@ const ALLOWED_FIELDS = [
   'billing_month',
   'expected_amount',
   'paid_amount',
+  'lessons_added',
+  'cycle_number',
   'status',
   'paid_at',
   'payment_method',
   'memo'
 ];
 
-function sanitizePayment(raw, isUpsert = false) {
+function sanitizePayment(raw, isCreate = false) {
   const data = pickFields(raw, ALLOWED_FIELDS);
 
-  if (isUpsert) {
+  if (isCreate) {
     if (!isValidUuid(data.student_id)) {
       const err = new Error('유효한 학생을 선택해 주세요.');
       err.status = 400;
       throw err;
     }
-    if (!isValidYearMonth(data.billing_month)) {
-      const err = new Error('유효한 대상 월(YYYY-MM)을 입력해 주세요.');
-      err.status = 400;
-      throw err;
+    if (!data.billing_month || !isValidYearMonth(data.billing_month)) {
+      const refDate = isValidDate(data.paid_at) ? data.paid_at : new Date().toISOString().slice(0, 10);
+      data.billing_month = refDate.slice(0, 7);
     }
+  } else if (data.billing_month !== undefined && !isValidYearMonth(data.billing_month)) {
+    delete data.billing_month;
   }
 
   if (data.expected_amount !== undefined) {
@@ -47,8 +50,18 @@ function sanitizePayment(raw, isUpsert = false) {
     data.paid_amount = Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
   }
 
+  if (data.lessons_added !== undefined) {
+    const n = Number(data.lessons_added);
+    data.lessons_added = Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+  }
+
+  if (data.cycle_number !== undefined) {
+    const n = Number(data.cycle_number);
+    data.cycle_number = Number.isFinite(n) && n >= 1 ? Math.round(n) : 1;
+  }
+
   if (data.status !== undefined && !VALID_STATUSES.includes(data.status)) {
-    data.status = 'unpaid';
+    data.status = 'paid';
   }
 
   if (data.payment_method !== undefined && !VALID_METHODS.includes(data.payment_method)) {
@@ -72,7 +85,7 @@ export default async function handler(req, res) {
       const { month, year, student_id } = req.query || {};
       const params = {
         select: '*',
-        order: 'billing_month.desc,created_at.asc'
+        order: 'paid_at.desc.nullslast,created_at.desc'
       };
 
       if (month && isValidYearMonth(month)) {
@@ -90,16 +103,14 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'POST') {
-      // (student_id, billing_month) 유니크 키 기준 Upsert
       const body = await readJsonBody(req);
       const payload = sanitizePayment(body, true);
       const rows = await supabaseRequest(TABLE, {
         method: 'POST',
-        params: { on_conflict: 'student_id,billing_month' },
         body: payload,
-        prefer: 'resolution=merge-duplicates,return=representation'
+        prefer: 'return=representation'
       });
-      return res.status(200).json({ payment: rows?.[0] || null });
+      return res.status(201).json({ payment: rows?.[0] || null });
     }
 
     if (req.method === 'PATCH') {
