@@ -47,9 +47,13 @@ export async function supabaseRequest(table, options = {}) {
 
   const headers = {
     apikey: serviceKey,
-    Authorization: `Bearer ${serviceKey}`,
     Accept: 'application/json'
   };
+
+  // Legacy JWT keys (eyJ...) require Authorization: Bearer, while new sb_secret_ keys use apikey only.
+  if (!serviceKey.startsWith('sb_secret_') && !serviceKey.startsWith('sb_publishable_')) {
+    headers.Authorization = `Bearer ${serviceKey}`;
+  }
 
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
