@@ -167,6 +167,155 @@ export function isLessonCounted(lesson) {
   return lesson.status === 'completed' || lesson.status === 'makeup';
 }
 
+const STUDIO_PROFILE_KEY = 'kkomjirak_studio_profile_v1';
+
+export function loadStudioProfile() {
+  const defaults = {
+    studioName: '꼼지락 피아노',
+    bankName: '',
+    accountNumber: '',
+    accountHolder: ''
+  };
+  try {
+    const raw = localStorage.getItem(STUDIO_PROFILE_KEY);
+    if (!raw) return defaults;
+    return { ...defaults, ...JSON.parse(raw) };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveStudioProfile(profile) {
+  localStorage.setItem(STUDIO_PROFILE_KEY, JSON.stringify(profile));
+}
+
+export async function copyToClipboard(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // fallback below
+    }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '-9999px';
+  ta.style.left = '-9999px';
+  document.body.appendChild(ta);
+  ta.select();
+  ta.setSelectionRange(0, text.length);
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  ta.remove();
+  return ok;
+}
+
+export function buildBillingMessage(student, credit, allLessons, options = {}) {
+  const profile = options.profile || loadStudioProfile();
+  const studioName = (profile.studioName || '꼼지락 피아노').trim();
+  const cycle = Math.max(1, Number(student.lessons_per_cycle) || 4);
+  const feeText = formatCurrency(student.monthly_fee);
+  const template = options.template || (student.parent_phone ? 'parent' : 'adult');
+  const includeDates = options.includeDates !== false;
+  const includeTextbook = Boolean(options.includeTextbook);
+
+  const accountParts = [profile.bankName, profile.accountNumber].map((x) => (x || '').trim()).filter(Boolean);
+  let accountLine = '';
+  if (accountParts.length > 0) {
+    const holder = (profile.accountHolder || '').trim();
+    accountLine = `• 입금 계좌: ${accountParts.join(' ')}${holder ? ` (${holder})` : ''}`;
+  }
+
+  let datesLine = '';
+  if (includeDates && Array.isArray(allLessons)) {
+    const completedDates = allLessons
+      .filter((l) => l.student_id === student.id && isLessonCounted(l))
+      .sort((a, b) => (a.lesson_date || '').localeCompare(b.lesson_date || ''))
+      .slice(-cycle)
+      .map((l) => {
+        const [, m, d] = (l.lesson_date || '').split('-').map(Number);
+        return m && d ? `${m}/${d}` : '';
+      })
+      .filter(Boolean);
+
+    if (completedDates.length > 0) {
+      datesLine = `• 최근 진행 수업: ${completedDates.join(', ')}`;
+    }
+  }
+
+  const textbookLine =
+    includeTextbook && student.textbook
+      ? `\n현재 「${student.textbook}」 과정도 차근차근 정말 잘 따라오고 있어요 ✨\n`
+      : '';
+
+  const infoLines = [
+    `• 수업 안내: 정규 ${cycle}회 (선불)`,
+    `• 수강료: ${feeText}`,
+    datesLine,
+    accountLine
+  ].filter(Boolean);
+
+  if (template === 'soon') {
+    const isParent = Boolean(student.parent_phone);
+    const greeting = isParent ? '안녕하세요, 어머님!' : `안녕하세요, ${student.name}님!`;
+    const subject = isParent ? `${student.name} 학생의` : `${student.name}님의`;
+    return [
+      `${greeting} ${studioName}입니다 🎹`,
+      `${subject} 이번 ${cycle}회 정규 레슨 중 이제 마지막 1회 수업만 남아 미리 안내드려요 😊`,
+      textbookLine.trim(),
+      `다음 ${cycle}회 정규 레슨 시작 전 편하신 시간에 수강료 입금 부탁드립니다.`,
+      infoLines.join('\n'),
+      isParent
+        ? '궁금하신 점 있으시면 언제든 편하게 말씀해 주세요. 늘 감사드립니다! 💛'
+        : '궁금한 점 있으시면 언제든 편하게 연락 주세요. 다음 시간에도 즐겁게 만나요! 💛'
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  if (template === 'adult') {
+    const extraNotice =
+      credit && credit.remaining < 0
+        ? `이번 ${cycle}회 정규 레슨이 마무리되어 새 회차(${Math.abs(credit.remaining)}회 진행)가 시작되었어요 😊`
+        : `이번 ${cycle}회 정규 레슨을 모두 알차게 마무리하셨어요! 그동안 정말 수고 많으셨습니다 😊`;
+
+    return [
+      `안녕하세요, ${student.name}님! ${studioName}입니다 🎹`,
+      extraNotice,
+      textbookLine.trim(),
+      `다가오는 다음 ${cycle}회 레슨 수강료 안내드려요.`,
+      infoLines.join('\n'),
+      '편하실 때 입금해 주시면 확인 후 바로 말씀드릴게요.\n다음 레슨에서도 즐겁게 연주해요! 🎶'
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  // Default: 'parent' (학부모님용 정중·따뜻한 말투)
+  const parentOpening =
+    credit && credit.remaining < 0
+      ? `${student.name} 학생과 함께한 ${cycle}회 정규 레슨이 잘 마무리되어 새 회차 수업이 시작되었습니다.\n매번 성실하게 참여해 주어서 정말 기특하고 고마워요 😊`
+      : `${student.name} 학생과 함께한 이번 ${cycle}회 정규 레슨이 모두 잘 마무리되었습니다.\n매번 즐겁고 성실하게 참여해 주어서 정말 기특하고 고마워요 😊`;
+
+  return [
+    `안녕하세요, 어머님! ${studioName}입니다 🎹`,
+    parentOpening,
+    textbookLine.trim(),
+    `다가오는 다음 ${cycle}회 정규 레슨 수강료 안내드립니다.`,
+    infoLines.join('\n'),
+    '편하신 시간에 입금해 주시면 확인 후 말씀드릴게요.\n늘 믿고 맡겨 주셔서 진심으로 감사드리며, 다음 레슨에서도 즐겁게 만나요! 💛'
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 /**
  * 선불 회차제 기준 학생의 누적 충전/소진/잔여 횟수를 계산합니다.
  * 월이 바뀌어도 끊기지 않고 이어서 계산됩니다.

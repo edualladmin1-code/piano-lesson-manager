@@ -28,7 +28,9 @@ import {
   PAYMENT_STATUS_LABELS,
   STUDENT_COLORS,
   STUDENT_STATUS_LABELS,
+  buildBillingMessage,
   computeStudentCredit,
+  copyToClipboard,
   escapeHtml,
   formatCurrency,
   formatCurrencyShort,
@@ -40,7 +42,9 @@ import {
   getMonthCalendarDays,
   getTodayStr,
   isLessonCounted,
+  loadStudioProfile,
   pad2,
+  saveStudioProfile,
   shiftMonth
 } from './utils.js';
 
@@ -55,7 +59,7 @@ const state = {
     configured: false,
     authenticated: false
   },
-  tab: 'dashboard', // dashboard | students | calendar | payments | revenue
+  tab: 'dashboard', // dashboard | students | calendar | payments | messages | revenue
   month: getCurrentMonthStr(),
   selectedDate: getTodayStr(),
   reportYear: Number(getTodayStr().slice(0, 4)),
@@ -63,6 +67,12 @@ const state = {
   studentSearch: '',
   paymentView: 'credits', // credits | history
   creditFilter: 'all', // all | due | soon | ok
+  msgFilter: 'target', // target (납부필요+잔여1회) | all
+  msgStudentId: null,
+  msgTemplate: 'parent', // parent | adult | soon
+  msgIncludeDates: true,
+  msgIncludeTextbook: false,
+  msgCustomText: null,
   students: [],
   allLessons: [], // 전체 누적 수업 (월 넘김 연속 회차 계산용)
   allPayments: [], // 전체 누적 선불 입금 내역
@@ -77,7 +87,9 @@ const ICONS = {
   users: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0113 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14.2a5 5 0 015 5.8"/></svg>`,
   calendar: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2.5"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>`,
   wallet: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M16 12h5.5"/><circle cx="16.5" cy="12" r="1" fill="currentColor"/></svg>`,
+  message: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.5 8.5 0 01-12.5 7.5L3 20.5l1.6-4.7A8.5 8.5 0 1121 11.5z"/><path d="M8.5 11.5h.01M12 11.5h.01M15.5 11.5h.01" stroke-linecap="round" stroke-width="2.4"/></svg>`,
   chart: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h16"/><rect x="6" y="12" width="3" height="8" rx="1"/><rect x="11" y="7" width="3" height="13" rx="1"/><rect x="16" y="4" width="3" height="16" rx="1"/></svg>`,
+  copy: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>`,
   lock: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>`,
   plus: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>`,
   close: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18"/></svg>`
@@ -235,11 +247,12 @@ function render() {
 
   const metrics = getDashboardMetrics();
   const navItems = [
-    { id: 'dashboard', label: '홈', icon: ICONS.home },
-    { id: 'students', label: '학생 관리', icon: ICONS.users },
-    { id: 'calendar', label: '달력', icon: ICONS.calendar },
-    { id: 'payments', label: '수강료', icon: ICONS.wallet, badge: metrics.dueRows.length || 0 },
-    { id: 'revenue', label: '수익 리포트', icon: ICONS.chart }
+    { id: 'dashboard', label: '홈', shortLabel: '홈', icon: ICONS.home },
+    { id: 'students', label: '학생 관리', shortLabel: '학생', icon: ICONS.users },
+    { id: 'calendar', label: '달력', shortLabel: '달력', icon: ICONS.calendar },
+    { id: 'payments', label: '수강료', shortLabel: '수강료', icon: ICONS.wallet, badge: metrics.dueRows.length || 0 },
+    { id: 'messages', label: '안내 문자', shortLabel: '문자', icon: ICONS.message, badge: metrics.dueRows.length || 0 },
+    { id: 'revenue', label: '수익 리포트', shortLabel: '수익', icon: ICONS.chart }
   ];
 
   let pageHtml = '';
@@ -247,6 +260,7 @@ function render() {
   else if (state.tab === 'students') pageHtml = renderStudents(metrics);
   else if (state.tab === 'calendar') pageHtml = renderCalendar(metrics);
   else if (state.tab === 'payments') pageHtml = renderPayments(metrics);
+  else if (state.tab === 'messages') pageHtml = renderMessages(metrics);
   else if (state.tab === 'revenue') pageHtml = renderRevenue();
 
   appEl.innerHTML = `
@@ -319,7 +333,7 @@ function render() {
             (item) => `
           <button class="bottom-nav-btn ${state.tab === item.id ? 'active' : ''}" data-nav="${item.id}">
             ${item.icon}
-            <span>${item.label}</span>
+            <span>${item.shortLabel || item.label}</span>
             ${item.badge ? `<span class="bottom-nav-dot"></span>` : ''}
           </button>
         `
@@ -533,7 +547,10 @@ function renderDashboard(metrics) {
                       ${student.lessons_per_cycle}회 선불 · ${formatCurrency(student.monthly_fee)}
                     </div>
                   </div>
-                  <button class="btn btn-success btn-xs" data-action="open-charge-modal" data-student-id="${student.id}">+${student.lessons_per_cycle}회 선불 입금</button>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap">
+                    <button class="btn btn-secondary btn-xs" data-action="open-message-modal" data-student-id="${student.id}">청구 문자</button>
+                    <button class="btn btn-success btn-xs" data-action="open-charge-modal" data-student-id="${student.id}">+${student.lessons_per_cycle}회 선불 입금</button>
+                  </div>
                 </div>
               `
                 )
@@ -562,7 +579,10 @@ function renderDashboard(metrics) {
                       현재 ${credit.inCycleDone}/${credit.cycle}회 진행 · 다음 수업 후 ${formatCurrency(student.monthly_fee)} 선불 예정
                     </div>
                   </div>
-                  <button class="btn btn-secondary btn-xs" data-action="open-charge-modal" data-student-id="${student.id}">미리 입금</button>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap">
+                    <button class="btn btn-secondary btn-xs" data-action="open-message-modal" data-student-id="${student.id}">안내 문자</button>
+                    <button class="btn btn-secondary btn-xs" data-action="open-charge-modal" data-student-id="${student.id}">미리 입금</button>
+                  </div>
                 </div>
               `
                 )
@@ -737,7 +757,8 @@ function renderStudents(metrics) {
 
               <div class="student-actions">
                 <button class="btn btn-success btn-sm" data-action="quick-attend" data-student-id="${s.id}">+1회 출석</button>
-                <button class="btn ${credit.needsPayment ? 'btn-primary' : 'btn-secondary'} btn-sm" data-action="open-charge-modal" data-student-id="${s.id}">+${s.lessons_per_cycle}회 선불 입금</button>
+                <button class="btn ${credit.needsPayment ? 'btn-primary' : 'btn-secondary'} btn-sm" data-action="open-charge-modal" data-student-id="${s.id}">+${s.lessons_per_cycle}회 입금</button>
+                <button class="btn btn-secondary btn-sm" style="flex:0 0 auto" data-action="open-message-modal" data-student-id="${s.id}" title="수강료 안내 문자 복사">문자</button>
                 <button class="btn btn-ghost btn-sm" style="flex:0 0 auto" data-action="view-student" data-student-id="${s.id}">상세</button>
               </div>
             </article>
@@ -957,6 +978,7 @@ function renderPayments(metrics) {
                       ${credit.lastPayment?.paid_at ? `${credit.lastPayment.paid_at} (${credit.lastPayment.lessons_added || student.lessons_per_cycle}회)` : '입금 기록 없음'}
                     </td>
                     <td class="text-right" style="white-space:nowrap">
+                      <button class="btn btn-secondary btn-xs" data-action="open-message-modal" data-student-id="${student.id}">청구 문자</button>
                       <button class="btn ${credit.needsPayment ? 'btn-primary' : 'btn-success'} btn-xs" data-action="open-charge-modal" data-student-id="${student.id}">
                         +${student.lessons_per_cycle}회 선불 입금
                       </button>
@@ -1022,7 +1044,178 @@ function renderPayments(metrics) {
   `;
 }
 
-// ---------------- Tab 5: Revenue Report ----------------
+// ---------------- Tab 5: Billing Messages ----------------
+
+function getRecommendedTemplate(student, credit) {
+  if (credit && credit.soonDue) return 'soon';
+  return student?.parent_phone ? 'parent' : 'adult';
+}
+
+function renderMessages(metrics) {
+  const profile = loadStudioProfile();
+  const targetRows = [...metrics.dueRows, ...metrics.soonRows];
+  const listRows = state.msgFilter === 'target' ? targetRows : metrics.allActiveCreditRows;
+
+  // 선택된 학생 결정
+  let selectedRow =
+    listRows.find((r) => r.student.id === state.msgStudentId) ||
+    metrics.allActiveCreditRows.find((r) => r.student.id === state.msgStudentId) ||
+    listRows[0] ||
+    metrics.allActiveCreditRows[0] ||
+    null;
+
+  if (selectedRow && state.msgStudentId !== selectedRow.student.id) {
+    state.msgStudentId = selectedRow.student.id;
+    state.msgTemplate = getRecommendedTemplate(selectedRow.student, selectedRow.credit);
+    state.msgCustomText = null;
+  }
+
+  const generatedText = selectedRow
+    ? buildBillingMessage(selectedRow.student, selectedRow.credit, state.allLessons, {
+        profile,
+        template: state.msgTemplate,
+        includeDates: state.msgIncludeDates,
+        includeTextbook: state.msgIncludeTextbook
+      })
+    : '';
+
+  const messageText = state.msgCustomText !== null ? state.msgCustomText : generatedText;
+  const recipientPhone = selectedRow
+    ? selectedRow.student.parent_phone || selectedRow.student.phone || ''
+    : '';
+
+  return `
+    <div class="page-header">
+      <div class="page-title-group">
+        <h2>수강료 안내 문자</h2>
+        <p>회차가 끝난 회원에게 보낼 부드럽고 친절한 안내 문자를 자동으로 만들고 바로 복사하세요.</p>
+      </div>
+    </div>
+
+    <section class="card" style="margin-bottom:18px">
+      <div class="card-header" style="margin-bottom:12px">
+        <h3 class="card-title">내 계좌 · 스튜디오 이름 설정 (메시지에 자동 포함)</h3>
+        <span style="font-size:0.78rem;color:var(--text-muted)">한 번 저장해 두면 이 기기에서 계속 자동 입력됩니다</span>
+      </div>
+      <form id="studio-profile-form">
+        <div class="profile-grid">
+          <div class="form-field">
+            <label>스튜디오 / 선생님 이름</label>
+            <input name="studioName" value="${escapeHtml(profile.studioName)}" placeholder="예: 꼼지락 피아노" />
+          </div>
+          <div class="form-field">
+            <label>은행명</label>
+            <input name="bankName" value="${escapeHtml(profile.bankName)}" placeholder="예: 카카오뱅크" />
+          </div>
+          <div class="form-field">
+            <label>계좌번호</label>
+            <input name="accountNumber" value="${escapeHtml(profile.accountNumber)}" placeholder="예: 3333-00-0000000" />
+          </div>
+          <div class="form-field">
+            <label>예금주</label>
+            <input name="accountHolder" value="${escapeHtml(profile.accountHolder)}" placeholder="예: 홍길동" />
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:12px">
+          <button type="submit" class="btn btn-secondary btn-sm">계좌 정보 저장 & 문구 반영</button>
+        </div>
+      </form>
+    </section>
+
+    <div class="message-layout">
+      <section class="card">
+        <div class="card-header" style="margin-bottom:12px">
+          <h3 class="card-title">보낼 회원 선택</h3>
+          <div class="pill-tabs">
+            <button class="pill-tab ${state.msgFilter === 'target' ? 'active' : ''}" data-msg-filter="target">납부·임박 (${targetRows.length})</button>
+            <button class="pill-tab ${state.msgFilter === 'all' ? 'active' : ''}" data-msg-filter="all">전체 (${metrics.allActiveCreditRows.length})</button>
+          </div>
+        </div>
+
+        ${
+          listRows.length === 0
+            ? `
+          <div class="empty-state">
+            <p>현재 회차가 끝났거나 1회 남은 회원이 없습니다.</p>
+            <button class="btn btn-secondary btn-sm" data-msg-filter="all">전체 학생에서 선택하기</button>
+          </div>
+        `
+            : `
+          <div class="msg-student-list">
+            ${listRows
+              .map(({ student, credit }) => {
+                const active = selectedRow && selectedRow.student.id === student.id;
+                return `
+                <button type="button" class="msg-student-item ${active ? 'active' : ''}" data-msg-student="${student.id}">
+                  <div>
+                    <div style="font-weight:700;font-size:0.94rem">${escapeHtml(student.name)}</div>
+                    <div style="font-size:0.78rem;color:var(--text-secondary)">
+                      ${student.lessons_per_cycle}회권 · ${formatCurrency(student.monthly_fee)}
+                    </div>
+                  </div>
+                  <span class="badge ${credit.badgeClass}">${credit.statusText}</span>
+                </button>
+              `;
+              })
+              .join('')}
+          </div>
+        `
+        }
+      </section>
+
+      <section class="card">
+        ${
+          !selectedRow
+            ? `<div class="empty-state"><p>왼쪽에서 안내 문자를 만들 회원을 선택해 주세요.</p></div>`
+            : `
+          <div class="card-header" style="margin-bottom:12px">
+            <div>
+              <h3 class="card-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span>${escapeHtml(selectedRow.student.name)} 회원 안내 메시지</span>
+                <span class="badge ${selectedRow.credit.badgeClass}">${selectedRow.credit.statusText}</span>
+              </h3>
+              <div style="font-size:0.8rem;color:var(--text-secondary);margin-top:3px">
+                ${selectedRow.student.parent_phone ? `학부모 ${escapeHtml(selectedRow.student.parent_phone)}` : selectedRow.student.phone ? `연락처 ${escapeHtml(selectedRow.student.phone)}` : '등록된 연락처 없음'}
+              </div>
+            </div>
+          </div>
+
+          <div class="pill-tabs" style="margin-bottom:4px">
+            <button type="button" class="pill-tab ${state.msgTemplate === 'parent' ? 'active' : ''}" data-msg-template="parent">학부모님용 (정중·따뜻)</button>
+            <button type="button" class="pill-tab ${state.msgTemplate === 'adult' ? 'active' : ''}" data-msg-template="adult">성인·학생 본인용</button>
+            <button type="button" class="pill-tab ${state.msgTemplate === 'soon' ? 'active' : ''}" data-msg-template="soon">잔여 1회 미리 안내</button>
+          </div>
+
+          <div class="msg-options-row">
+            <label>
+              <input type="checkbox" id="msg-opt-dates" ${state.msgIncludeDates ? 'checked' : ''} />
+              <span>최근 진행 수업 날짜 포함</span>
+            </label>
+            <label>
+              <input type="checkbox" id="msg-opt-textbook" ${state.msgIncludeTextbook ? 'checked' : ''} />
+              <span>현재 교재/진도 칭찬 한 줄 추가</span>
+            </label>
+          </div>
+
+          <textarea id="msg-editor" class="msg-textarea">${escapeHtml(messageText)}</textarea>
+
+          <div class="msg-copy-actions">
+            <button type="button" class="btn btn-primary" id="btn-copy-msg" style="flex:1">${ICONS.copy} 메시지 복사하기 (카톡·문자 붙여넣기)</button>
+            ${
+              recipientPhone
+                ? `<a class="btn btn-secondary" id="btn-open-sms" href="sms:${escapeHtml(recipientPhone.replace(/[^0-9+]/g, ''))}">문자 앱 열기</a>`
+                : ''
+            }
+            <button type="button" class="btn btn-ghost" id="btn-reset-msg">기본 문구로</button>
+          </div>
+        `
+        }
+      </section>
+    </div>
+  `;
+}
+
+// ---------------- Tab 6: Revenue Report ----------------
 
 function buildAnnualSummary() {
   const year = state.reportYear;
@@ -1201,6 +1394,121 @@ function openModal(html) {
   });
 }
 
+function openMessageModal(studentId) {
+  const student = getStudentById(studentId);
+  if (!student) return;
+  const credit = computeStudentCredit(student, state.allLessons, state.allPayments);
+  const profile = loadStudioProfile();
+
+  let tpl = getRecommendedTemplate(student, credit);
+  let includeDates = true;
+  let includeTextbook = false;
+
+  const makeText = () =>
+    buildBillingMessage(student, credit, state.allLessons, {
+      profile,
+      template: tpl,
+      includeDates,
+      includeTextbook
+    });
+
+  const phone = student.parent_phone || student.phone || '';
+
+  openModal(`
+    <div class="modal-header">
+      <div>
+        <h3 style="margin:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span>${escapeHtml(student.name)} 수강료 안내 문자</span>
+          <span class="badge ${credit.badgeClass}">${credit.statusText}</span>
+        </h3>
+      </div>
+      <button class="btn btn-ghost btn-xs" data-close-modal>${ICONS.close}</button>
+    </div>
+
+    <div class="pill-tabs" id="modal-msg-tabs" style="margin-bottom:6px">
+      <button type="button" class="pill-tab ${tpl === 'parent' ? 'active' : ''}" data-tpl="parent">학부모님용</button>
+      <button type="button" class="pill-tab ${tpl === 'adult' ? 'active' : ''}" data-tpl="adult">성인·본인용</button>
+      <button type="button" class="pill-tab ${tpl === 'soon' ? 'active' : ''}" data-tpl="soon">잔여 1회 안내</button>
+    </div>
+
+    <div class="msg-options-row">
+      <label>
+        <input type="checkbox" id="modal-msg-dates" checked />
+        <span>최근 수업 날짜 포함</span>
+      </label>
+      <label>
+        <input type="checkbox" id="modal-msg-textbook" />
+        <span>교재/진도 한 줄 추가</span>
+      </label>
+    </div>
+
+    <textarea id="modal-msg-textarea" class="msg-textarea" style="min-height:240px">${escapeHtml(makeText())}</textarea>
+
+    ${
+      !profile.accountNumber
+        ? `<p style="font-size:0.78rem;color:var(--warning);margin:8px 0 0">💡 계좌번호가 아직 비어 있어요. <b>안내 문자</b> 메뉴에서 계좌를 한 번 저장하면 자동으로 들어갑니다.</p>`
+        : ''
+    }
+
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost btn-sm" id="btn-modal-goto-messages">계좌 설정 / 전체 메뉴</button>
+      <div class="modal-footer-right">
+        ${
+          phone
+            ? `<a class="btn btn-secondary btn-sm" href="sms:${escapeHtml(phone.replace(/[^0-9+]/g, ''))}">문자 앱</a>`
+            : ''
+        }
+        <button type="button" class="btn btn-primary" id="btn-modal-copy-msg">${ICONS.copy} 복사하기</button>
+      </div>
+    </div>
+  `);
+
+  const ta = document.getElementById('modal-msg-textarea');
+  const refreshText = () => {
+    ta.value = makeText();
+  };
+
+  document.getElementById('modal-msg-tabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-tpl]');
+    if (!btn) return;
+    tpl = btn.dataset.tpl;
+    modalRoot.querySelectorAll('#modal-msg-tabs .pill-tab').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    refreshText();
+  });
+
+  document.getElementById('modal-msg-dates').addEventListener('change', (e) => {
+    includeDates = e.target.checked;
+    refreshText();
+  });
+
+  document.getElementById('modal-msg-textbook').addEventListener('change', (e) => {
+    includeTextbook = e.target.checked;
+    refreshText();
+  });
+
+  document.getElementById('btn-modal-copy-msg').addEventListener('click', async () => {
+    const ok = await copyToClipboard(ta.value);
+    if (ok) {
+      showToast('복사되었습니다! 카톡이나 문자에 바로 붙여넣기 하세요.');
+    } else {
+      ta.select();
+      showToast('텍스트를 선택해 두었습니다. 복사(Ctrl+C)해 주세요.', true);
+    }
+  });
+
+  document.getElementById('btn-modal-goto-messages').addEventListener('click', () => {
+    state.msgStudentId = student.id;
+    state.msgTemplate = tpl;
+    state.msgIncludeDates = includeDates;
+    state.msgIncludeTextbook = includeTextbook;
+    state.msgCustomText = null;
+    state.tab = 'messages';
+    closeModal();
+    render();
+  });
+}
+
 function openStudentModal(student = null) {
   const isEdit = Boolean(student);
   const selectedDays = new Set(student?.schedule_days || [1]);
@@ -1281,19 +1589,6 @@ function openStudentModal(student = null) {
           <input name="started_at" type="date" value="${escapeHtml(student?.started_at || getTodayStr())}" />
         </div>
 
-        ${
-          !isEdit
-            ? `
-          <div class="form-field full" style="background:var(--accent-soft);padding:11px 13px;border-radius:10px">
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:var(--accent-dark)">
-              <input name="record_first_payment" type="checkbox" style="width:auto" />
-              <span><b>등록과 동시에 첫 선불 입금(1회차)도 바로 기록하기</b> (오늘 수익에 반영)</span>
-            </label>
-          </div>
-        `
-            : ''
-        }
-
         <div class="form-field full">
           <label>현재 교재 / 진도</label>
           <input name="textbook" value="${escapeHtml(student?.textbook || '')}" placeholder="예: 체르니 100 / 바이엘 하권" />
@@ -1366,7 +1661,6 @@ function openStudentModal(student = null) {
     const fd = new FormData(e.target);
     const lessonsPerCycle = Number(fd.get('lessons_per_cycle')) || 4;
     const fee = Number(fd.get('monthly_fee')) || 0;
-    const recordFirstPayment = fd.get('record_first_payment') === 'on';
 
     const payload = {
       name: String(fd.get('name') || '').trim(),
@@ -1390,23 +1684,8 @@ function openStudentModal(student = null) {
         await updateStudent(student.id, payload);
         showToast('학생 정보가 수정되었습니다.');
       } else {
-        const created = await createStudent(payload);
-        if (recordFirstPayment && created?.id) {
-          const today = getTodayStr();
-          await createPayment({
-            student_id: created.id,
-            billing_month: today.slice(0, 7),
-            expected_amount: fee,
-            paid_amount: fee,
-            lessons_added: lessonsPerCycle,
-            cycle_number: 1,
-            status: 'paid',
-            paid_at: today,
-            payment_method: 'transfer',
-            memo: `등록 시 첫 ${lessonsPerCycle}회 선불 입금`
-          });
-        }
-        showToast(recordFirstPayment ? '학생 등록 및 첫 선불 입금이 완료되었습니다.' : '새 학생이 등록되었습니다.');
+        await createStudent(payload);
+        showToast('새 학생이 등록되었습니다.');
       }
       closeModal();
       await refreshAll();
@@ -1991,6 +2270,98 @@ function bindGlobalEvents() {
     });
   });
 
+  // Billing Messages tab bindings
+  appEl.querySelectorAll('[data-msg-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.msgFilter = btn.dataset.msgFilter;
+      render();
+    });
+  });
+
+  appEl.querySelectorAll('[data-msg-student]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.msgStudent;
+      const st = getStudentById(id);
+      const credit = st ? computeStudentCredit(st, state.allLessons, state.allPayments) : null;
+      state.msgStudentId = id;
+      state.msgTemplate = getRecommendedTemplate(st, credit);
+      state.msgCustomText = null;
+      render();
+    });
+  });
+
+  appEl.querySelectorAll('[data-msg-template]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.msgTemplate = btn.dataset.msgTemplate;
+      state.msgCustomText = null;
+      render();
+    });
+  });
+
+  const msgOptDates = document.getElementById('msg-opt-dates');
+  if (msgOptDates) {
+    msgOptDates.addEventListener('change', (e) => {
+      state.msgIncludeDates = e.target.checked;
+      state.msgCustomText = null;
+      render();
+    });
+  }
+
+  const msgOptTextbook = document.getElementById('msg-opt-textbook');
+  if (msgOptTextbook) {
+    msgOptTextbook.addEventListener('change', (e) => {
+      state.msgIncludeTextbook = e.target.checked;
+      state.msgCustomText = null;
+      render();
+    });
+  }
+
+  const msgEditor = document.getElementById('msg-editor');
+  if (msgEditor) {
+    msgEditor.addEventListener('input', (e) => {
+      state.msgCustomText = e.target.value;
+    });
+  }
+
+  const btnCopyMsg = document.getElementById('btn-copy-msg');
+  if (btnCopyMsg && msgEditor) {
+    btnCopyMsg.addEventListener('click', async () => {
+      const ok = await copyToClipboard(msgEditor.value);
+      if (ok) {
+        showToast('안내 문자가 복사되었습니다! 카톡이나 문자에 붙여넣기 하세요.');
+      } else {
+        msgEditor.select();
+        showToast('텍스트를 선택해 두었습니다. 복사(Ctrl+C)해 주세요.', true);
+      }
+    });
+  }
+
+  const btnResetMsg = document.getElementById('btn-reset-msg');
+  if (btnResetMsg) {
+    btnResetMsg.addEventListener('click', () => {
+      state.msgCustomText = null;
+      render();
+      showToast('기본 친절 문구로 되돌렸습니다.');
+    });
+  }
+
+  const profileForm = document.getElementById('studio-profile-form');
+  if (profileForm) {
+    profileForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const fd = new FormData(profileForm);
+      saveStudioProfile({
+        studioName: String(fd.get('studioName') || '꼼지락 피아노').trim(),
+        bankName: String(fd.get('bankName') || '').trim(),
+        accountNumber: String(fd.get('accountNumber') || '').trim(),
+        accountHolder: String(fd.get('accountHolder') || '').trim()
+      });
+      state.msgCustomText = null;
+      render();
+      showToast('계좌 및 스튜디오 정보가 저장되어 문구에 반영되었습니다.');
+    });
+  }
+
   appEl.querySelectorAll('[data-cal-date]').forEach((cell) => {
     cell.addEventListener('click', () => {
       const dateStr = cell.dataset.calDate;
@@ -2067,6 +2438,8 @@ function bindGlobalEvents() {
         await handleQuickAttend(btn.dataset.studentId);
       } else if (action === 'open-charge-modal') {
         openChargeModal(btn.dataset.studentId || null);
+      } else if (action === 'open-message-modal') {
+        openMessageModal(btn.dataset.studentId);
       } else if (action === 'edit-payment-record') {
         const p = state.allPayments.find((x) => x.id === btn.dataset.id);
         if (p) openChargeModal(p.student_id, p);

@@ -341,8 +341,8 @@ a {
   backdrop-filter: blur(10px);
   border-top: 1px solid var(--border);
   z-index: 35;
-  padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
-  grid-template-columns: repeat(5, 1fr);
+  padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
+  grid-template-columns: repeat(6, 1fr);
   gap: 2px;
 }
 
@@ -355,10 +355,11 @@ a {
   border: none;
   background: transparent;
   color: var(--text-muted);
-  font-size: 0.7rem;
+  font-size: 0.66rem;
   font-weight: 500;
   border-radius: 10px;
   position: relative;
+  padding: 2px 0;
 }
 
 .bottom-nav-btn.active {
@@ -1198,6 +1199,7 @@ a {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 
 .form-field.full {
@@ -1214,12 +1216,21 @@ a {
 .form-field select,
 .form-field textarea {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 10px 12px;
   background: var(--surface);
   font-size: 0.92rem;
   outline: none;
+}
+
+.form-field input[type="date"],
+.form-field input[type="time"] {
+  -webkit-appearance: none;
+  appearance: none;
+  min-height: 44px;
 }
 
 .form-field input:focus,
@@ -1369,14 +1380,105 @@ a {
   }
 }
 
+/* Billing Message Page */
+.message-layout {
+  display: grid;
+  grid-template-columns: 0.95fr 1.35fr;
+  gap: 18px;
+  align-items: start;
+}
+
+.msg-student-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.msg-student-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  transition: border-color 0.14s, background 0.14s;
+}
+
+.msg-student-item:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.msg-student-item.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px rgba(139, 107, 67, 0.15);
+}
+
+.msg-textarea {
+  width: 100%;
+  min-height: 270px;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  padding: 16px;
+  background: #fffdf9;
+  font-size: 0.93rem;
+  line-height: 1.65;
+  resize: vertical;
+  outline: none;
+}
+
+.msg-textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(139, 107, 67, 0.14);
+}
+
+.msg-options-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+
+.msg-options-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.msg-copy-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
+.profile-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
 /* Responsive */
 @media (max-width: 980px) {
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .two-col,
-  .calendar-layout {
+  .calendar-layout,
+  .message-layout {
     grid-template-columns: 1fr;
+  }
+  .profile-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
