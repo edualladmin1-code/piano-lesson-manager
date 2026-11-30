@@ -1,6 +1,6 @@
 import { buildDemoSeed } from './utils.js';
 
-const DEMO_STORAGE_KEY = 'atelier_piano_demo_db_v2';
+const DEMO_STORAGE_KEY = 'atelier_piano_demo_db_v3';
 
 let demoMode = false;
 
@@ -136,6 +136,7 @@ export async function createStudent(payload) {
       lesson_duration: 40,
       lessons_per_cycle: 4,
       monthly_fee: 160000,
+      billing_type: 'cycle',
       payment_day: 1,
       initial_credit_lessons: 0,
       textbook: '',

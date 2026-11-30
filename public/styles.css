@@ -1263,6 +1263,44 @@ a {
   color: #fff;
 }
 
+.billing-type-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.billing-type-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 11px;
+  padding: 10px 12px;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.billing-type-btn strong {
+  display: block;
+  font-size: 0.88rem;
+  color: var(--text);
+}
+
+.billing-type-btn span {
+  display: block;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.billing-type-btn.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px rgba(139, 107, 67, 0.15);
+}
+
+.billing-type-btn.selected strong {
+  color: var(--accent-hover);
+}
+
 .color-swatches {
   display: flex;
   gap: 8px;

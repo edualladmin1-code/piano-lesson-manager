@@ -11,6 +11,7 @@ const ALLOWED_FIELDS = [
   'lesson_duration',
   'lessons_per_cycle',
   'monthly_fee',
+  'billing_type',
   'payment_day',
   'initial_credit_lessons',
   'textbook',
@@ -54,9 +55,13 @@ function sanitizeStudent(raw, isCreate = false) {
     data.monthly_fee = Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
   }
 
+  if (data.billing_type !== undefined && !['cycle', 'monthly'].includes(data.billing_type)) {
+    data.billing_type = 'cycle';
+  }
+
   if (data.payment_day !== undefined) {
     const n = Number(data.payment_day);
-    data.payment_day = Number.isFinite(n) ? Math.min(28, Math.max(1, Math.round(n))) : 1;
+    data.payment_day = Number.isFinite(n) ? Math.min(31, Math.max(1, Math.round(n))) : 1;
   }
 
   if (data.initial_credit_lessons !== undefined) {

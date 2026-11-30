@@ -152,13 +152,19 @@ function getDashboardMetrics() {
     else if (credit.soonDue) soonRows.push(row);
   }
 
-  // 정렬: 잔여 적은 순(미납 초과 -> 0회 소진 -> 1회 -> 여유)
+  // 정렬: 납부 필요(초과->소진/월미납) -> 곧 납부 -> 여유/완납
   allActiveCreditRows.sort((a, b) => {
+    const pDiff = (a.credit.sortPriority ?? 3) - (b.credit.sortPriority ?? 3);
+    if (pDiff !== 0) return pDiff;
     const diff = a.credit.remaining - b.credit.remaining;
     if (diff !== 0) return diff;
     return a.student.name.localeCompare(b.student.name, 'ko');
   });
-  dueRows.sort((a, b) => a.credit.remaining - b.credit.remaining);
+  dueRows.sort((a, b) => {
+    const pDiff = (a.credit.sortPriority ?? 1) - (b.credit.sortPriority ?? 1);
+    if (pDiff !== 0) return pDiff;
+    return a.credit.remaining - b.credit.remaining;
+  });
 
   const monthPayments = getMonthPayments(state.month);
   const monthRevenue = monthPayments.reduce((sum, p) => sum + (Number(p.paid_amount) || 0), 0);
@@ -474,24 +480,24 @@ function renderDashboard(metrics) {
 
       <div class="kpi-card clickable" data-action="goto-due">
         <div class="kpi-label">
-          <span>선불 납부 필요</span>
+          <span>수강료 납부 필요</span>
           ${metrics.dueRows.length > 0 ? `<span class="badge badge-unpaid">${metrics.dueRows.length}명</span>` : `<span class="badge badge-paid">없음</span>`}
         </div>
         <div class="kpi-value" style="color:${metrics.dueRows.length > 0 ? 'var(--danger)' : 'var(--text)'}">
           ${formatCurrency(metrics.expectedDueAmount)}
         </div>
-        <div class="kpi-sub">잔여 0회 소진 또는 초과 학생</div>
+        <div class="kpi-sub">회차 소진 또는 월정기 미납 학생</div>
       </div>
 
       <div class="kpi-card clickable" data-action="goto-soon">
         <div class="kpi-label">
-          <span>곧 납부 예정 (잔여 1회)</span>
+          <span>곧 납부 예정</span>
           ${metrics.soonRows.length > 0 ? `<span class="badge badge-partial">${metrics.soonRows.length}명</span>` : ''}
         </div>
         <div class="kpi-value" style="color:${metrics.soonRows.length > 0 ? 'var(--warning)' : 'var(--text)'}">
           ${metrics.soonRows.length}명
         </div>
-        <div class="kpi-sub">다음 수업이 이번 회차 마지막</div>
+        <div class="kpi-sub">잔여 1회 또는 납부일 임박(3일 이내)</div>
       </div>
 
       <div class="kpi-card clickable" data-nav="calendar">
@@ -526,12 +532,12 @@ function renderDashboard(metrics) {
       <div style="display:flex;flex-direction:column;gap:18px">
         <section class="card">
           <div class="card-header">
-            <h3 class="card-title">선불 납부 필요 (${metrics.dueRows.length}명)</h3>
+            <h3 class="card-title">수강료 납부 필요 (${metrics.dueRows.length}명)</h3>
             <button class="btn btn-ghost btn-xs" data-action="goto-due">전체 보기 →</button>
           </div>
           ${
             metrics.dueRows.length === 0
-              ? `<p style="margin:0;color:var(--success);font-size:0.9rem;font-weight:600">지금 당장 선불 납부가 필요한 학생이 없습니다!</p>`
+              ? `<p style="margin:0;color:var(--success);font-size:0.9rem;font-weight:600">지금 당장 납부가 필요한 학생이 없습니다!</p>`
               : `
             <div class="lesson-list">
               ${metrics.dueRows
@@ -544,12 +550,14 @@ function renderDashboard(metrics) {
                       <span class="badge ${credit.badgeClass}">${credit.statusText}</span>
                     </div>
                     <div style="font-size:0.79rem;color:var(--text-secondary);margin-top:2px">
-                      ${student.lessons_per_cycle}회 선불 · ${formatCurrency(student.monthly_fee)}
+                      ${credit.billingType === 'monthly' ? `매월 ${credit.paymentDay}일 정기` : `${student.lessons_per_cycle}회 선불`} · ${formatCurrency(student.monthly_fee)}
                     </div>
                   </div>
                   <div style="display:flex;gap:6px;flex-wrap:wrap">
                     <button class="btn btn-secondary btn-xs" data-action="open-message-modal" data-student-id="${student.id}">청구 문자</button>
-                    <button class="btn btn-success btn-xs" data-action="open-charge-modal" data-student-id="${student.id}">+${student.lessons_per_cycle}회 선불 입금</button>
+                    <button class="btn btn-success btn-xs" data-action="open-charge-modal" data-student-id="${student.id}">
+                      ${credit.billingType === 'monthly' ? `${credit.currentMonthNum}월 입금` : `+${student.lessons_per_cycle}회 선불 입금`}
+                    </button>
                   </div>
                 </div>
               `
@@ -562,11 +570,11 @@ function renderDashboard(metrics) {
 
         <section class="card">
           <div class="card-header">
-            <h3 class="card-title">곧 납부 예정 — 잔여 1회 (${metrics.soonRows.length}명)</h3>
+            <h3 class="card-title">곧 납부 예정 (${metrics.soonRows.length}명)</h3>
           </div>
           ${
             metrics.soonRows.length === 0
-              ? `<p style="margin:0;color:var(--text-muted);font-size:0.88rem">잔여 1회 남은 학생이 없습니다.</p>`
+              ? `<p style="margin:0;color:var(--text-muted);font-size:0.88rem">잔여 1회이거나 납부일이 임박한 학생이 없습니다.</p>`
               : `
             <div class="lesson-list">
               ${metrics.soonRows
@@ -576,7 +584,11 @@ function renderDashboard(metrics) {
                   <div>
                     <div style="font-weight:700;font-size:0.92rem">${escapeHtml(student.name)}</div>
                     <div style="font-size:0.79rem;color:var(--text-secondary)">
-                      현재 ${credit.inCycleDone}/${credit.cycle}회 진행 · 다음 수업 후 ${formatCurrency(student.monthly_fee)} 선불 예정
+                      ${
+                        credit.billingType === 'monthly'
+                          ? `매월 ${credit.paymentDay}일 정기 납부 예정 · ${formatCurrency(student.monthly_fee)}`
+                          : `현재 ${credit.inCycleDone}/${credit.cycle}회 진행 · 다음 수업 후 ${formatCurrency(student.monthly_fee)} 선불 예정`
+                      }
                     </div>
                   </div>
                   <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -653,6 +665,8 @@ function renderStudents(metrics) {
       const ca = metrics.creditMap.get(a.id);
       const cb = metrics.creditMap.get(b.id);
       if (a.status === 'active' && b.status === 'active' && ca && cb) {
+        const pDiff = (ca.sortPriority ?? 3) - (cb.sortPriority ?? 3);
+        if (pDiff !== 0) return pDiff;
         const diff = ca.remaining - cb.remaining;
         if (diff !== 0) return diff;
       }
@@ -706,19 +720,27 @@ function renderStudents(metrics) {
         ${filtered
           .map((s) => {
             const credit = metrics.creditMap.get(s.id);
-            const progressLabel =
-              credit.remaining > 0
+            const isMonthly = credit.billingType === 'monthly';
+            const progressTitle = isMonthly ? `${credit.currentMonthNum}월 수업 횟수` : '현재 선불 회차';
+            const progressLabel = isMonthly
+              ? `${credit.monthCompleted} / ${credit.cycle}회`
+              : credit.remaining > 0
                 ? `${credit.inCycleDone} / ${credit.cycle}회 진행 · 잔여 ${credit.remaining}회`
                 : credit.remaining === 0
                   ? `${credit.cycle} / ${credit.cycle}회 소진 완료`
                   : `${credit.cycle}회 소진 + ${Math.abs(credit.remaining)}회 초과`;
 
-            const fillStyle =
-              credit.needsPayment
+            const fillStyle = isMonthly
+              ? `width:${credit.inCyclePct}%;background:${credit.currentMonthPaid ? 'var(--success)' : credit.needsPayment ? 'var(--danger)' : 'var(--accent)'}`
+              : credit.needsPayment
                 ? `width:100%;background:var(--danger)`
                 : credit.soonDue
                   ? `width:${credit.inCyclePct}%;background:var(--warning)`
                   : `width:${credit.inCyclePct}%`;
+
+            const billingSummaryText = isMonthly
+              ? `매월 ${credit.paymentDay}일 납부 (월정기) · ${formatCurrency(s.monthly_fee)}`
+              : `${s.lessons_per_cycle}회권 (선불) · ${formatCurrency(s.monthly_fee)}`;
 
             return `
             <article class="student-card">
@@ -740,13 +762,13 @@ function renderStudents(metrics) {
 
               <div style="font-size:0.84rem;color:var(--text-secondary)">
                 <div><b>교재:</b> ${escapeHtml(s.textbook || '미입력')}</div>
-                <div><b>선불 기준:</b> ${s.lessons_per_cycle}회권 · ${formatCurrency(s.monthly_fee)}${credit.lastPayment?.paid_at ? ` · 최근 입금 ${credit.lastPayment.paid_at}` : ''}</div>
+                <div><b>납부 기준:</b> ${billingSummaryText}${credit.lastPayment?.paid_at ? ` · 최근 입금 ${credit.lastPayment.paid_at}` : ''}</div>
               </div>
 
               <div class="student-progress-box">
                 <div class="student-progress-row">
-                  <span style="color:var(--text-secondary);font-weight:600">현재 선불 회차</span>
-                  <strong style="color:${credit.needsPayment ? 'var(--danger)' : credit.soonDue ? 'var(--warning)' : 'var(--text)'}">
+                  <span style="color:var(--text-secondary);font-weight:600">${progressTitle}</span>
+                  <strong style="color:${!isMonthly && credit.needsPayment ? 'var(--danger)' : !isMonthly && credit.soonDue ? 'var(--warning)' : 'var(--text)'}">
                     ${progressLabel}
                   </strong>
                 </div>
@@ -757,7 +779,9 @@ function renderStudents(metrics) {
 
               <div class="student-actions">
                 <button class="btn btn-success btn-sm" data-action="quick-attend" data-student-id="${s.id}">+1회 출석</button>
-                <button class="btn ${credit.needsPayment ? 'btn-primary' : 'btn-secondary'} btn-sm" data-action="open-charge-modal" data-student-id="${s.id}">+${s.lessons_per_cycle}회 입금</button>
+                <button class="btn ${credit.needsPayment ? 'btn-primary' : 'btn-secondary'} btn-sm" data-action="open-charge-modal" data-student-id="${s.id}">
+                  ${isMonthly ? `${credit.currentMonthNum}월 입금` : `+${s.lessons_per_cycle}회 입금`}
+                </button>
                 <button class="btn btn-secondary btn-sm" style="flex:0 0 auto" data-action="open-message-modal" data-student-id="${s.id}" title="수강료 안내 문자 복사">문자</button>
                 <button class="btn btn-ghost btn-sm" style="flex:0 0 auto" data-action="view-student" data-student-id="${s.id}">상세</button>
               </div>
@@ -969,18 +993,30 @@ function renderPayments(metrics) {
                       <div style="font-weight:700">${escapeHtml(student.name)}</div>
                       <div style="font-size:0.76rem;color:var(--text-muted)">${escapeHtml(formatSchedule(student.schedule_days, student.lesson_time))}</div>
                     </td>
-                    <td>${student.lessons_per_cycle}회권 (누적 ${credit.totalCompleted}회 완료)</td>
+                    <td>
+                      ${
+                        credit.billingType === 'monthly'
+                          ? `매월 ${credit.paymentDay}일 (월정기 · ${credit.currentMonthNum}월 ${credit.monthCompleted}회)`
+                          : `${student.lessons_per_cycle}회권 (누적 ${credit.totalCompleted}회 완료)`
+                      }
+                    </td>
                     <td>
                       <span class="badge ${credit.badgeClass}">${credit.statusText}</span>
                     </td>
                     <td class="text-right" style="font-weight:700">${formatCurrency(student.monthly_fee)}</td>
                     <td style="font-size:0.82rem;color:var(--text-secondary)">
-                      ${credit.lastPayment?.paid_at ? `${credit.lastPayment.paid_at} (${credit.lastPayment.lessons_added || student.lessons_per_cycle}회)` : '입금 기록 없음'}
+                      ${
+                        credit.lastPayment?.paid_at
+                          ? credit.billingType === 'monthly'
+                            ? `${credit.lastPayment.paid_at} (${formatMonthKorean(credit.lastPayment.billing_month)})`
+                            : `${credit.lastPayment.paid_at} (${credit.lastPayment.lessons_added || student.lessons_per_cycle}회)`
+                          : '입금 기록 없음'
+                      }
                     </td>
                     <td class="text-right" style="white-space:nowrap">
                       <button class="btn btn-secondary btn-xs" data-action="open-message-modal" data-student-id="${student.id}">청구 문자</button>
                       <button class="btn ${credit.needsPayment ? 'btn-primary' : 'btn-success'} btn-xs" data-action="open-charge-modal" data-student-id="${student.id}">
-                        +${student.lessons_per_cycle}회 선불 입금
+                        ${credit.billingType === 'monthly' ? `${credit.currentMonthNum}월 입금` : `+${student.lessons_per_cycle}회 선불 입금`}
                       </button>
                       <button class="btn btn-ghost btn-xs" data-action="view-student" data-student-id="${student.id}">이력</button>
                     </td>
@@ -1018,11 +1054,17 @@ function renderPayments(metrics) {
                 ${monthPayments
                   .map((p) => {
                     const st = getStudentById(p.student_id);
+                    const isMonthlyRec = st?.billing_type === 'monthly' || Number(p.lessons_added) === 0;
+                    const monthLabel = p.billing_month ? `${Number(p.billing_month.split('-')[1])}월 정기` : '월정기';
                     return `
                     <tr>
                       <td style="font-weight:600">${escapeHtml(p.paid_at || p.billing_month)}</td>
                       <td style="font-weight:700">${escapeHtml(st?.name || '(삭제된 학생)')}</td>
-                      <td><span class="badge badge-paid">+${p.lessons_added || st?.lessons_per_cycle || 4}회</span></td>
+                      <td>
+                        <span class="badge ${isMonthlyRec ? 'badge-makeup' : 'badge-paid'}">
+                          ${isMonthlyRec ? monthLabel : `+${p.lessons_added || st?.lessons_per_cycle || 4}회`}
+                        </span>
+                      </td>
                       <td class="text-right" style="font-weight:700;color:var(--success)">${formatCurrency(p.paid_amount)}</td>
                       <td>${PAYMENT_METHOD_LABELS[p.payment_method] || p.payment_method}</td>
                       <td style="font-size:0.82rem;color:var(--text-secondary)">${escapeHtml(p.memo || '-')}</td>
@@ -1150,7 +1192,7 @@ function renderMessages(metrics) {
                   <div>
                     <div style="font-weight:700;font-size:0.94rem">${escapeHtml(student.name)}</div>
                     <div style="font-size:0.78rem;color:var(--text-secondary)">
-                      ${student.lessons_per_cycle}회권 · ${formatCurrency(student.monthly_fee)}
+                      ${credit.billingType === 'monthly' ? `매월 ${credit.paymentDay}일 정기` : `${student.lessons_per_cycle}회권`} · ${formatCurrency(student.monthly_fee)}
                     </div>
                   </div>
                   <span class="badge ${credit.badgeClass}">${credit.statusText}</span>
@@ -1513,6 +1555,7 @@ function openStudentModal(student = null) {
   const isEdit = Boolean(student);
   const selectedDays = new Set(student?.schedule_days || [1]);
   let selectedColor = student?.color || STUDENT_COLORS[state.students.length % STUDENT_COLORS.length];
+  let selectedBillingType = student?.billing_type === 'monthly' ? 'monthly' : 'cycle';
 
   openModal(`
     <div class="modal-header">
@@ -1570,20 +1613,41 @@ function openStudentModal(student = null) {
           </select>
         </div>
 
-        <div class="form-field">
-          <label>1회차 선불 횟수 (예: 4회 / 8회) *</label>
+        <div class="form-field full">
+          <label>수강료 납부 기준 *</label>
+          <div class="billing-type-group" id="billing-type-group">
+            <button type="button" class="billing-type-btn ${selectedBillingType === 'cycle' ? 'selected' : ''}" data-btype="cycle">
+              <strong>횟수 기준 (선불)</strong>
+              <span>4회·8회 소진 후 납부</span>
+            </button>
+            <button type="button" class="billing-type-btn ${selectedBillingType === 'monthly' ? 'selected' : ''}" data-btype="monthly">
+              <strong>매월 같은 날 (월정기)</strong>
+              <span>매월 정해진 날짜에 납부</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="form-field" id="field-cycle-count">
+          <label id="label-cycle-count">${selectedBillingType === 'monthly' ? '월 참고 수업 횟수 (예: 4회 / 8회)' : '1회차 선불 횟수 (예: 4회 / 8회) *'}</label>
           <input name="lessons_per_cycle" id="st-cycle-input" type="number" min="1" max="30" required value="${student?.lessons_per_cycle || 4}" />
         </div>
         <div class="form-field">
-          <label>1회차 선불 수강료 (원) *</label>
+          <label id="label-fee">${selectedBillingType === 'monthly' ? '월 수강료 (원) *' : '1회차 선불 수강료 (원) *'}</label>
           <input name="monthly_fee" type="number" min="0" step="1000" required value="${student?.monthly_fee ?? 160000}" />
         </div>
 
-        <div class="form-field">
+        <div class="form-field" id="field-payment-day" style="${selectedBillingType === 'monthly' ? '' : 'display:none'}">
+          <label>매월 납부일 (1~31일) *</label>
+          <input name="payment_day" type="number" min="1" max="31" value="${student?.payment_day || 1}" />
+          <span style="font-size:0.74rem;color:var(--text-muted)">예: 매월 10일 납부면 '10' 입력</span>
+        </div>
+
+        <div class="form-field" id="field-initial-credit" style="${selectedBillingType === 'cycle' ? '' : 'display:none'}">
           <label>기존 선불 잔여 횟수 (보정)</label>
           <input name="initial_credit_lessons" type="number" min="-20" max="50" value="${student?.initial_credit_lessons ?? 0}" />
           <span style="font-size:0.74rem;color:var(--text-muted)">이미 수업 중인 학생이 2회 남아있다면 '2' 입력</span>
         </div>
+
         <div class="form-field">
           <label>레슨 시작일</label>
           <input name="started_at" type="date" value="${escapeHtml(student?.started_at || getTodayStr())}" />
@@ -1620,6 +1684,24 @@ function openStudentModal(student = null) {
       </div>
     </form>
   `);
+
+  document.getElementById('billing-type-group').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-btype]');
+    if (!btn) return;
+    selectedBillingType = btn.dataset.btype;
+    modalRoot.querySelectorAll('#billing-type-group .billing-type-btn').forEach((b) => b.classList.remove('selected'));
+    btn.classList.add('selected');
+
+    const isMonthly = selectedBillingType === 'monthly';
+    document.getElementById('field-payment-day').style.display = isMonthly ? '' : 'none';
+    document.getElementById('field-initial-credit').style.display = isMonthly ? 'none' : '';
+    document.getElementById('label-cycle-count').textContent = isMonthly
+      ? '월 참고 수업 횟수 (예: 4회 / 8회)'
+      : '1회차 선불 횟수 (예: 4회 / 8회) *';
+    document.getElementById('label-fee').textContent = isMonthly
+      ? '월 수강료 (원) *'
+      : '1회차 선불 수강료 (원) *';
+  });
 
   document.getElementById('day-chips').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-day]');
@@ -1670,9 +1752,11 @@ function openStudentModal(student = null) {
       schedule_days: [...selectedDays].sort((a, b) => a - b),
       lesson_time: String(fd.get('lesson_time') || ''),
       lesson_duration: Number(fd.get('lesson_duration')) || 40,
+      billing_type: selectedBillingType,
+      payment_day: Math.min(31, Math.max(1, Number(fd.get('payment_day')) || 1)),
       lessons_per_cycle: lessonsPerCycle,
       monthly_fee: fee,
-      initial_credit_lessons: Number(fd.get('initial_credit_lessons')) || 0,
+      initial_credit_lessons: selectedBillingType === 'cycle' ? Number(fd.get('initial_credit_lessons')) || 0 : 0,
       started_at: String(fd.get('started_at') || '') || null,
       textbook: String(fd.get('textbook') || '').trim(),
       memo: String(fd.get('memo') || '').trim(),
@@ -1733,12 +1817,24 @@ function openStudentDetailModal(studentId) {
         <strong>${student.parent_phone ? `<a href="tel:${escapeHtml(student.parent_phone)}" style="color:var(--accent)">${escapeHtml(student.parent_phone)}</a>` : '-'}</strong>
       </div>
       <div>
-        <span>선불 회차 기준</span>
-        <strong>${student.lessons_per_cycle}회권 · ${formatCurrency(student.monthly_fee)}</strong>
+        <span>납부 기준</span>
+        <strong>
+          ${
+            credit.billingType === 'monthly'
+              ? `매월 ${credit.paymentDay}일 (월정기) · ${formatCurrency(student.monthly_fee)}`
+              : `${student.lessons_per_cycle}회권 (선불) · ${formatCurrency(student.monthly_fee)}`
+          }
+        </strong>
       </div>
       <div>
-        <span>누적 충전 / 완료 / 잔여</span>
-        <strong>충전 ${credit.totalCredited}회 · 완료 ${credit.totalCompleted}회 · 잔여 ${credit.remaining}회</strong>
+        <span>${credit.billingType === 'monthly' ? `${credit.currentMonthNum}월 수업 / 누적` : '누적 충전 / 완료 / 잔여'}</span>
+        <strong>
+          ${
+            credit.billingType === 'monthly'
+              ? `이번 달 ${credit.monthCompleted}/${credit.cycle}회 · 누적 ${credit.totalCompleted}회`
+              : `충전 ${credit.totalCredited}회 · 완료 ${credit.totalCompleted}회 · 잔여 ${credit.remaining}회`
+          }
+        </strong>
       </div>
       <div style="grid-column:1 / -1">
         <span>현재 교재 및 진도</span>
@@ -1779,25 +1875,29 @@ function openStudentDetailModal(studentId) {
       `
       }
 
-      <h4>선불 입금 이력 (${studentPayments.length}건)</h4>
+      <h4>수강료 입금 이력 (${studentPayments.length}건)</h4>
       ${
         studentPayments.length === 0
-          ? `<p style="font-size:0.84rem;color:var(--text-muted)">아직 선불 입금 이력이 없습니다.</p>`
+          ? `<p style="font-size:0.84rem;color:var(--text-muted)">아직 입금 이력이 없습니다.</p>`
           : `
         <div class="lesson-list">
           ${studentPayments
             .slice(0, 8)
-            .map(
-              (p) => `
+            .map((p) => {
+              const isMonthlyRec = student.billing_type === 'monthly' || Number(p.lessons_added) === 0;
+              const unitText = isMonthlyRec
+                ? `${formatMonthKorean(p.billing_month || (p.paid_at || '').slice(0, 7))} 정기`
+                : `+${p.lessons_added || student.lessons_per_cycle}회`;
+              return `
             <div class="lesson-row" style="padding:8px 11px">
               <div style="font-size:0.86rem">
-                <b>${escapeHtml(p.paid_at || p.billing_month)}</b> · +${p.lessons_added || student.lessons_per_cycle}회 · ${formatCurrency(p.paid_amount)}
+                <b>${escapeHtml(p.paid_at || p.billing_month)}</b> · ${unitText} · ${formatCurrency(p.paid_amount)}
                 ${p.memo ? `<span style="color:var(--text-muted)"> (${escapeHtml(p.memo)})</span>` : ''}
               </div>
               <button class="btn btn-ghost btn-xs" data-detail-edit-pay="${p.id}">수정</button>
             </div>
-          `
-            )
+          `;
+            })
             .join('')}
         </div>
       `
@@ -1807,7 +1907,7 @@ function openStudentDetailModal(studentId) {
     <div class="modal-footer">
       <button type="button" class="btn btn-secondary btn-sm" id="btn-detail-edit">정보 수정</button>
       <div class="modal-footer-right">
-        <button type="button" class="btn btn-success btn-sm" id="btn-detail-charge">+${student.lessons_per_cycle}회 선불 입금</button>
+        <button type="button" class="btn btn-success btn-sm" id="btn-detail-charge">${credit.billingType === 'monthly' ? `${credit.currentMonthNum}월 입금` : `+${student.lessons_per_cycle}회 선불 입금`}</button>
         <button type="button" class="btn btn-primary btn-sm" id="btn-detail-add-lesson">+ 수업 추가</button>
       </div>
     </div>
@@ -1976,16 +2076,18 @@ function openChargeModal(studentId = null, existingPayment = null) {
 
   const selectedId = existingPayment?.student_id || studentId || activeStudents[0].id;
   const student = getStudentById(selectedId) || activeStudents[0];
+  const isMonthlyStudent = student.billing_type === 'monthly';
   const credit = computeStudentCredit(student, state.allLessons, state.allPayments);
 
-  const defaultLessonsAdded = existingPayment?.lessons_added ?? student.lessons_per_cycle ?? 4;
+  const defaultLessonsAdded = isMonthlyStudent ? 0 : existingPayment?.lessons_added ?? student.lessons_per_cycle ?? 4;
+  const defaultBillingMonth = existingPayment?.billing_month || getCurrentMonthStr();
   const defaultAmount = existingPayment?.paid_amount ?? student.monthly_fee ?? 160000;
   const defaultPaidAt = existingPayment?.paid_at || getTodayStr();
   const defaultMethod = existingPayment?.payment_method || 'transfer';
 
   openModal(`
     <div class="modal-header">
-      <h3>${isEdit ? '선불 입금 내역 수정' : '선불 수강료 입금 (회차 충전)'}</h3>
+      <h3 id="charge-modal-title">${isEdit ? '입금 내역 수정' : isMonthlyStudent ? '월정기 수강료 입금' : '선불 수강료 입금 (회차 충전)'}</h3>
       <button class="btn btn-ghost btn-xs" data-close-modal>${ICONS.close}</button>
     </div>
     <form id="charge-form">
@@ -1994,17 +2096,24 @@ function openChargeModal(studentId = null, existingPayment = null) {
           <label>학생 *</label>
           <select name="student_id" id="charge-student-select" ${isEdit ? 'disabled' : ''}>
             ${activeStudents
-              .map(
-                (s) =>
-                  `<option value="${s.id}" ${s.id === selectedId ? 'selected' : ''}>${escapeHtml(s.name)} (${s.lessons_per_cycle}회권 · ${formatCurrency(s.monthly_fee)})</option>`
-              )
+              .map((s) => {
+                const desc =
+                  s.billing_type === 'monthly'
+                    ? `매월 ${s.payment_day || 1}일 · ${formatCurrency(s.monthly_fee)}`
+                    : `${s.lessons_per_cycle}회권 · ${formatCurrency(s.monthly_fee)}`;
+                return `<option value="${s.id}" ${s.id === selectedId ? 'selected' : ''}>${escapeHtml(s.name)} (${desc})</option>`;
+              })
               .join('')}
           </select>
         </div>
 
-        <div class="form-field">
+        <div class="form-field" id="charge-field-lessons" style="${isMonthlyStudent ? 'display:none' : ''}">
           <label>충전할 수업 횟수 *</label>
-          <input name="lessons_added" id="charge-lessons" type="number" min="1" max="50" required value="${defaultLessonsAdded}" />
+          <input name="lessons_added" id="charge-lessons" type="number" min="0" max="50" value="${defaultLessonsAdded}" />
+        </div>
+        <div class="form-field" id="charge-field-month" style="${isMonthlyStudent ? '' : 'display:none'}">
+          <label>적용 대상 월 *</label>
+          <input name="billing_month" id="charge-billing-month" type="month" value="${escapeHtml(defaultBillingMonth)}" />
         </div>
         <div class="form-field">
           <label>입금 금액 (원) *</label>
@@ -2026,7 +2135,7 @@ function openChargeModal(studentId = null, existingPayment = null) {
 
         <div class="form-field full">
           <label>메모 (입금자명 등)</label>
-          <input name="memo" value="${escapeHtml(existingPayment?.memo || '')}" placeholder="예: 어머님 계좌이체 (${credit.nextCycleNumber}회차 선불)" />
+          <input name="memo" value="${escapeHtml(existingPayment?.memo || '')}" placeholder="예: 어머님 계좌이체" />
         </div>
       </div>
 
@@ -2034,7 +2143,7 @@ function openChargeModal(studentId = null, existingPayment = null) {
         ${isEdit ? `<button type="button" class="btn btn-danger btn-sm" id="btn-delete-payment">입금 삭제</button>` : ''}
         <div class="modal-footer-right">
           <button type="button" class="btn btn-secondary" data-close-modal>취소</button>
-          <button type="submit" class="btn btn-primary">${isEdit ? '수정 저장' : '선불 입금 완료'}</button>
+          <button type="submit" class="btn btn-primary">${isEdit ? '수정 저장' : '입금 완료'}</button>
         </div>
       </div>
     </form>
@@ -2048,7 +2157,13 @@ function openChargeModal(studentId = null, existingPayment = null) {
     stSelect.addEventListener('change', () => {
       const nextSt = getStudentById(stSelect.value);
       if (nextSt) {
-        lessonsInput.value = nextSt.lessons_per_cycle || 4;
+        const nextMonthly = nextSt.billing_type === 'monthly';
+        document.getElementById('charge-field-lessons').style.display = nextMonthly ? 'none' : '';
+        document.getElementById('charge-field-month').style.display = nextMonthly ? '' : 'none';
+        document.getElementById('charge-modal-title').textContent = nextMonthly
+          ? '월정기 수강료 입금'
+          : '선불 수강료 입금 (회차 충전)';
+        lessonsInput.value = nextMonthly ? 0 : nextSt.lessons_per_cycle || 4;
         amountInput.value = nextSt.monthly_fee || 0;
       }
     });
@@ -2056,7 +2171,7 @@ function openChargeModal(studentId = null, existingPayment = null) {
 
   if (isEdit) {
     document.getElementById('btn-delete-payment').addEventListener('click', async () => {
-      if (!confirm('이 선불 입금 내역을 삭제할까요? (충전된 수업 횟수도 함께 차감됩니다)')) return;
+      if (!confirm('이 입금 내역을 삭제할까요?')) return;
       try {
         await deletePayment(existingPayment.id);
         closeModal();
@@ -2073,15 +2188,19 @@ function openChargeModal(studentId = null, existingPayment = null) {
     const fd = new FormData(e.target);
     const targetStudentId = isEdit ? existingPayment.student_id : String(fd.get('student_id'));
     const targetStudent = getStudentById(targetStudentId);
+    const targetIsMonthly = targetStudent?.billing_type === 'monthly';
     const targetCredit = targetStudent ? computeStudentCredit(targetStudent, state.allLessons, state.allPayments) : null;
 
     const paidAt = String(fd.get('paid_at') || getTodayStr());
-    const lessonsAdded = Number(fd.get('lessons_added')) || targetStudent?.lessons_per_cycle || 4;
+    const billingMonth = targetIsMonthly
+      ? String(fd.get('billing_month') || paidAt.slice(0, 7))
+      : paidAt.slice(0, 7);
+    const lessonsAdded = targetIsMonthly ? 0 : Number(fd.get('lessons_added')) || targetStudent?.lessons_per_cycle || 4;
     const paidAmount = Number(fd.get('paid_amount')) || 0;
 
     const payload = {
       student_id: targetStudentId,
-      billing_month: paidAt.slice(0, 7),
+      billing_month: billingMonth,
       expected_amount: paidAmount,
       paid_amount: paidAmount,
       lessons_added: lessonsAdded,
@@ -2095,10 +2214,14 @@ function openChargeModal(studentId = null, existingPayment = null) {
     try {
       if (isEdit) {
         await updatePayment(existingPayment.id, payload);
-        showToast('선불 입금 내역이 수정되었습니다.');
+        showToast('입금 내역이 수정되었습니다.');
       } else {
         await createPayment(payload);
-        showToast(`${targetStudent?.name || ''} +${lessonsAdded}회 선불 충전 완료!`);
+        showToast(
+          targetIsMonthly
+            ? `${targetStudent?.name || ''} ${formatMonthKorean(billingMonth)} 수강료 입금 완료!`
+            : `${targetStudent?.name || ''} +${lessonsAdded}회 선불 충전 완료!`
+        );
       }
       closeModal();
       await refreshAll();
@@ -2127,7 +2250,9 @@ async function handleQuickAttend(studentId) {
     });
     await refreshAll();
     const nextCredit = computeStudentCredit(student, state.allLessons, state.allPayments);
-    if (nextCredit.remaining === 0) {
+    if (nextCredit.billingType === 'monthly') {
+      showToast(`${student.name} 출석 체크 완료 (${nextCredit.currentMonthNum}월 ${nextCredit.monthCompleted}/${nextCredit.cycle}회)`);
+    } else if (nextCredit.remaining === 0) {
       showToast(`${student.name} 출석 완료 — ${student.lessons_per_cycle}회 소진! 다음 선불 입금이 필요합니다.`);
     } else if (nextCredit.remaining === 1) {
       showToast(`${student.name} 출석 완료 (잔여 1회 · 다음 수업이 마지막 회차!)`);

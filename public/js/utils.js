@@ -250,10 +250,65 @@ export function buildBillingMessage(student, credit, allLessons, options = {}) {
     }
   }
 
+  const isMonthly = student.billing_type === 'monthly';
+  const payDay = Math.min(31, Math.max(1, Number(student.payment_day) || 1));
+  const currentMonthNum = Number(getCurrentMonthStr().split('-')[1]);
+
   const textbookLine =
     includeTextbook && student.textbook
       ? `\n현재 「${student.textbook}」 과정도 차근차근 정말 잘 따라오고 있어요 ✨\n`
       : '';
+
+  if (isMonthly) {
+    const monthlyInfoLines = [
+      `• 수업 안내: ${currentMonthNum}월 정기 레슨 (매월 ${payDay}일 납부)`,
+      `• 월 수강료: ${feeText}`,
+      datesLine,
+      accountLine
+    ].filter(Boolean);
+
+    if (template === 'soon') {
+      const isParent = Boolean(student.parent_phone);
+      const greeting = isParent ? '안녕하세요, 어머님!' : `안녕하세요, ${student.name}님!`;
+      const subject = isParent ? `${student.name} 학생` : `${student.name}님`;
+      return [
+        `${greeting} ${studioName}입니다 🎹`,
+        `곧 ${currentMonthNum}월 정기 수강료 납부일(매월 ${payDay}일)이 다가와 미리 안내드려요 😊`,
+        textbookLine.trim(),
+        `${subject}의 ${currentMonthNum}월 레슨 수강료는 아래 내용 참고하시어 편하신 시간에 입금 부탁드립니다.`,
+        monthlyInfoLines.join('\n'),
+        isParent
+          ? '궁금하신 점 있으시면 언제든 편하게 말씀해 주세요. 늘 감사드립니다! 💛'
+          : '궁금한 점 있으시면 언제든 편하게 연락 주세요. 이번 달도 즐겁게 연주해요! 💛'
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+    }
+
+    if (template === 'adult') {
+      return [
+        `안녕하세요, ${student.name}님! ${studioName}입니다 🎹`,
+        `늘 즐겁고 성실하게 레슨에 함께해 주셔서 감사드려요 😊`,
+        textbookLine.trim(),
+        `매월 ${payDay}일 정기 납부일에 맞춰 ${currentMonthNum}월 레슨 수강료 안내드립니다.`,
+        monthlyInfoLines.join('\n'),
+        '편하실 때 입금해 주시면 확인 후 바로 말씀드릴게요.\n이번 달에도 즐겁게 연주해요! 🎶'
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+    }
+
+    return [
+      `안녕하세요, 어머님! ${studioName}입니다 🎹`,
+      `늘 즐겁고 성실하게 레슨에 참여해 주는 ${student.name} 학생 덕분에 매 시간 정말 기쁘고 고마워요 😊`,
+      textbookLine.trim(),
+      `매월 ${payDay}일 정기 납부일에 맞춰 ${currentMonthNum}월 정규 레슨 수강료 안내드립니다.`,
+      monthlyInfoLines.join('\n'),
+      '편하신 시간에 입금해 주시면 확인 후 말씀드릴게요.\n늘 믿고 맡겨 주셔서 진심으로 감사드리며, 이번 달도 즐겁게 레슨하겠습니다! 💛'
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
 
   const infoLines = [
     `• 수업 안내: 정규 ${cycle}회 (선불)`,
@@ -317,42 +372,122 @@ export function buildBillingMessage(student, credit, allLessons, options = {}) {
 }
 
 /**
- * 선불 회차제 기준 학생의 누적 충전/소진/잔여 횟수를 계산합니다.
- * 월이 바뀌어도 끊기지 않고 이어서 계산됩니다.
+ * 학생의 납부 기준(횟수 기준 선불 / 매월 같은 날 납부)에 따라
+ * 현재 잔여 횟수 또는 당월 납부 상태를 통합 계산합니다.
  */
 export function computeStudentCredit(student, allLessons, allPayments) {
+  const billingType = student.billing_type === 'monthly' ? 'monthly' : 'cycle';
   const cycle = Math.max(1, Number(student.lessons_per_cycle) || 4);
-  const initialCredit = Number(student.initial_credit_lessons) || 0;
+  const paymentDay = Math.min(31, Math.max(1, Number(student.payment_day) || 1));
 
   const studentPayments = allPayments
     .filter((p) => p.student_id === student.id && p.status !== 'unpaid')
     .sort((a, b) => (b.paid_at || b.billing_month || '').localeCompare(a.paid_at || a.billing_month || ''));
 
+  const totalCompleted = allLessons.filter((l) => l.student_id === student.id && isLessonCounted(l)).length;
+
+  // --- 유형 1: 매월 같은 날 납부 (월정기) ---
+  if (billingType === 'monthly') {
+    const todayStr = getTodayStr();
+    const currentMonth = todayStr.slice(0, 7);
+    const [y, m, d] = todayStr.split('-').map(Number);
+    const daysInMonth = new Date(y, m, 0).getDate();
+    const effectiveDueDay = Math.min(paymentDay, daysInMonth);
+
+    const monthCompleted = allLessons.filter(
+      (l) => l.student_id === student.id && (l.lesson_date || '').startsWith(currentMonth) && isLessonCounted(l)
+    ).length;
+
+    const currentMonthPayment = studentPayments.find(
+      (p) => p.billing_month === currentMonth || (p.paid_at || '').startsWith(currentMonth)
+    );
+
+    const currentMonthPaid = Boolean(currentMonthPayment);
+    const daysUntilDue = effectiveDueDay - d;
+
+    let level = 'ok';
+    let statusText = `${m}월 납부 완료`;
+    let badgeClass = 'badge-paid';
+    let needsPayment = false;
+    let soonDue = false;
+    let sortPriority = 3;
+
+    if (!currentMonthPaid) {
+      if (daysUntilDue <= 0) {
+        level = 'due';
+        statusText = `${m}월 미납 (매월 ${paymentDay}일)`;
+        badgeClass = 'badge-unpaid';
+        needsPayment = true;
+        sortPriority = 1;
+      } else if (daysUntilDue <= 3) {
+        level = 'soon';
+        statusText = `매월 ${paymentDay}일 납부 (D-${daysUntilDue})`;
+        badgeClass = 'badge-partial';
+        soonDue = true;
+        sortPriority = 2;
+      } else {
+        level = 'ok';
+        statusText = `매월 ${paymentDay}일 납부 예정`;
+        badgeClass = 'badge-scheduled';
+        sortPriority = 3;
+      }
+    }
+
+    return {
+      billingType: 'monthly',
+      paymentDay,
+      currentMonth,
+      currentMonthNum: m,
+      currentMonthPaid,
+      monthCompleted,
+      cycle,
+      totalCredited: 0,
+      totalCompleted,
+      remaining: currentMonthPaid ? 99 : needsPayment ? 0 : 1,
+      level,
+      statusText,
+      badgeClass,
+      inCycleDone: monthCompleted,
+      inCyclePct: Math.min(100, Math.round((monthCompleted / cycle) * 100)),
+      needsPayment,
+      soonDue,
+      sortPriority,
+      paymentCount: studentPayments.length,
+      nextCycleNumber: studentPayments.length + 1,
+      lastPayment: studentPayments[0] || null
+    };
+  }
+
+  // --- 유형 2: 횟수 기준 선불 회차제 (4회/8회 등) ---
+  const initialCredit = Number(student.initial_credit_lessons) || 0;
   const paidLessons = studentPayments.reduce((sum, p) => {
     const added = p.lessons_added !== undefined && p.lessons_added !== null ? Number(p.lessons_added) : cycle;
     return sum + (Number.isFinite(added) ? added : cycle);
   }, 0);
 
   const totalCredited = initialCredit + paidLessons;
-  const totalCompleted = allLessons.filter((l) => l.student_id === student.id && isLessonCounted(l)).length;
   const remaining = totalCredited - totalCompleted;
 
   let level = 'ok';
   let statusText = `잔여 ${remaining}회`;
   let badgeClass = 'badge-paid';
+  let sortPriority = 3;
 
   if (remaining < 0) {
     level = 'overdue';
     statusText = `선불 미납 (${Math.abs(remaining)}회 초과)`;
     badgeClass = 'badge-unpaid';
+    sortPriority = 0;
   } else if (remaining === 0) {
     level = 'due';
     statusText = '소진 완료 · 납부 필요';
     badgeClass = 'badge-unpaid';
+    sortPriority = 1;
   } else if (remaining === 1) {
     level = 'soon';
     statusText = '잔여 1회 · 곧 납부';
     badgeClass = 'badge-partial';
+    sortPriority = 2;
   }
 
   let inCycleDone = cycle;
@@ -364,6 +499,12 @@ export function computeStudentCredit(student, allLessons, allPayments) {
   }
 
   return {
+    billingType: 'cycle',
+    paymentDay,
+    currentMonth: getCurrentMonthStr(),
+    currentMonthNum: Number(getCurrentMonthStr().split('-')[1]),
+    currentMonthPaid: false,
+    monthCompleted: 0,
     cycle,
     totalCredited,
     totalCompleted,
@@ -375,6 +516,7 @@ export function computeStudentCredit(student, allLessons, allPayments) {
     inCyclePct,
     needsPayment: remaining <= 0,
     soonDue: remaining === 1,
+    sortPriority,
     paymentCount: studentPayments.length,
     nextCycleNumber: studentPayments.length + 1,
     lastPayment: studentPayments[0] || null
@@ -450,10 +592,31 @@ export function buildDemoSeed() {
       lesson_duration: 40,
       lessons_per_cycle: 4,
       monthly_fee: 150000,
+      billing_type: 'cycle',
+      payment_day: 1,
       initial_credit_lessons: 0,
       textbook: '어드벤처 2A',
       memo: '4회 끝나고 1회 먼저 수업함 (선불 입금 대기)',
       color: '#B06A4B',
+      status: 'active',
+      started_at: `${prev2Month}-10`
+    },
+    {
+      id: '55555555-5555-4555-8555-555555555555',
+      name: '정하은',
+      phone: '',
+      parent_phone: '010-3321-7790',
+      schedule_days: [2, 5],
+      lesson_time: '17:00',
+      lesson_duration: 40,
+      lessons_per_cycle: 8,
+      monthly_fee: 240000,
+      billing_type: 'monthly',
+      payment_day: 10,
+      initial_credit_lessons: 0,
+      textbook: '체르니 30 · 부르크뮐러',
+      memo: '매월 10일 정기 납부 회원 (예시)',
+      color: '#7A5B95',
       status: 'active',
       started_at: `${prev2Month}-10`
     }

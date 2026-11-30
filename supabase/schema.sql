@@ -27,8 +27,10 @@ create table if not exists public.piano_students (
   lesson_time text not null default '',                 -- 예: '15:30'
   lesson_duration integer not null default 40,          -- 수업 시간(분)
   lessons_per_cycle integer not null default 4,         -- 1회차 기준 수업 횟수 (4회, 8회 등)
-  monthly_fee integer not null default 160000,          -- 1회차 선불 수강료 (원)
-  payment_day integer not null default 1,               -- (호환용, 미사용)
+  monthly_fee integer not null default 160000,          -- 1회차 또는 월 수강료 (원)
+  billing_type text not null default 'cycle'
+    check (billing_type in ('cycle', 'monthly')),       -- 'cycle': 횟수 기준, 'monthly': 매월 같은 날
+  payment_day integer not null default 1,               -- 매월 납부일 (1~31, monthly일 때 사용)
   initial_credit_lessons integer not null default 0,    -- 등록 시점 이미 선불로 남아있는 수업 횟수
   textbook text not null default '',
   memo text not null default '',
