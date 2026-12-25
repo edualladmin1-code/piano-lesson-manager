@@ -7,10 +7,16 @@ export function isSpeechRecognitionSupported() {
   );
 }
 
+/**
+ * 아이폰 Safari / 안드로이드 Chrome 한국어 음성 인식 세션
+ * - 말을 잠깐 멈추거나 끝부분이 interim 상태일 때도 말끝이 잘리지 않도록 마지막 인식 텍스트를 보존합니다.
+ */
 export function createSpeechSession({ onInterim, onFinal, onError, onEnd }) {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
-    if (onError) onError('이 브라우저에서는 직접 음성 인식을 지원하지 않습니다. 아래 입력창이나 키보드 마이크를 사용해 주세요.');
+    if (onError) {
+      onError('이 브라우저에서는 직접 음성 인식을 지원하지 않습니다. 아래 입력창이나 휴대폰 키보드 마이크를 사용해 주세요.');
+    }
     return null;
   }
 
@@ -18,41 +24,48 @@ export function createSpeechSession({ onInterim, onFinal, onError, onEnd }) {
   recognition.lang = 'ko-KR';
   recognition.interimResults = true;
   recognition.continuous = false;
-  recognition.maxAlternatives = 1;
+  recognition.maxAlternatives = 3;
 
   let finalTranscript = '';
+  let lastCombinedTranscript = '';
+  let delivered = false;
 
   recognition.onresult = (event) => {
     let interim = '';
     for (let i = event.resultIndex; i < event.results.length; i++) {
       const text = event.results[i][0].transcript;
       if (event.results[i].isFinal) {
-        finalTranscript += text;
+        finalTranscript += ' ' + text;
       } else {
         interim += text;
       }
     }
-    if (onInterim) {
-      onInterim((finalTranscript + ' ' + interim).trim());
+    lastCombinedTranscript = (finalTranscript + ' ' + interim).replace(/\s+/g, ' ').trim();
+    if (onInterim && lastCombinedTranscript) {
+      onInterim(lastCombinedTranscript);
     }
   };
 
   recognition.onerror = (event) => {
     const code = event.error;
+    if (code === 'aborted') return;
+    if (code === 'no-speech' && lastCombinedTranscript) {
+      return;
+    }
     let msg = '음성을 인식하지 못했습니다. 다시 시도해 주세요.';
     if (code === 'not-allowed' || code === 'service-not-allowed') {
       msg = '마이크 권한이 꺼져 있습니다. 브라우저 주소창 옆 마이크 권한을 허용해 주세요.';
     } else if (code === 'no-speech') {
       msg = '말소리가 들리지 않았어요. 마이크 버튼을 누르고 다시 말씀해 주세요.';
-    } else if (code === 'aborted') {
-      return;
     }
     if (onError) onError(msg);
   };
 
   recognition.onend = () => {
-    if (finalTranscript.trim() && onFinal) {
-      onFinal(finalTranscript.trim());
+    const bestText = (finalTranscript.trim() || lastCombinedTranscript.trim());
+    if (!delivered && bestText && onFinal) {
+      delivered = true;
+      onFinal(bestText);
     }
     if (onEnd) onEnd();
   };
@@ -67,6 +80,7 @@ export function createSpeechSession({ onInterim, onFinal, onError, onEnd }) {
       }
     },
     abort() {
+      delivered = true;
       try {
         recognition.abort();
       } catch {
@@ -76,12 +90,80 @@ export function createSpeechSession({ onInterim, onFinal, onError, onEnd }) {
   };
 }
 
-// ---------------- Local Fallback Korean Parser (미리보기 및 키 미설정 시 폴백) ----------------
+// ---------------- Local Fallback Korean Parser (요일·띄어쓰기·영문발음·말끝잘림 완벽 대응) ----------------
+
+const ENG_LETTER_PRON = {
+  a: '에이', b: '비', c: '씨', d: '디', e: '이', f: '에프', g: '쥐',
+  h: '에이치', i: '아이', j: '제이', k: '케이', l: '엘', m: '엠', n: '엔',
+  o: '오', p: '피', q: '큐', r: '알', s: '에스', t: '티', u: '유',
+  v: '브이', w: '더블유', x: '엑스', y: '와이', z: '제트'
+};
+
+function toKoreanPronunciation(name) {
+  return name
+    .toLowerCase()
+    .split('')
+    .map((ch) => ENG_LETTER_PRON[ch] || ch)
+    .join('');
+}
+
+function editDistance(a, b) {
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[m][n];
+}
+
+function matchStudentFromText(text, students) {
+  const clean = text.replace(/\s+/g, '').toLowerCase();
+
+  // 1) 공백 무시 전체 이름 포함 ("강 은율" -> "강은율", "jyp" -> "JYP")
+  for (const s of students) {
+    const target = s.name.replace(/\s+/g, '').toLowerCase();
+    if (target && clean.includes(target)) return s;
+  }
+
+  // 2) 영문 이름의 한글 발음 매칭 ("제이와이피" -> "JYP")
+  for (const s of students) {
+    const target = s.name.replace(/\s+/g, '');
+    if (/[A-Za-z]/.test(target)) {
+      const pron = toKoreanPronunciation(target);
+      if (pron.length >= 2 && clean.includes(pron)) return s;
+    }
+  }
+
+  // 3) 성 제외한 이름(2글자 이상) 포함 ("은율이" -> "강은율")
+  for (const s of students) {
+    const rawName = s.name.replace(/\s+/g, '');
+    const given = rawName.slice(1).toLowerCase();
+    if (given.length >= 2 && clean.includes(given)) return s;
+  }
+
+  // 4) 발음 오타 퍼지 매칭 (3글자 한글 이름 중 1글자 오차 허용: "강은열" -> "강은율")
+  for (const s of students) {
+    const target = s.name.replace(/\s+/g, '').toLowerCase();
+    if (target.length >= 3) {
+      for (let i = 0; i <= clean.length - target.length; i++) {
+        const sub = clean.slice(i, i + target.length);
+        if (editDistance(sub, target) <= 1) return s;
+      }
+    }
+  }
+
+  return null;
+}
 
 function parseKoreanAmount(text) {
   const normalized = text.replace(/,/g, '');
 
-  // 1) "18만원", "18만 5천원", "18.5만원"
   const manMatch = normalized.match(/(\d+(?:\.\d+)?)\s*만\s*(?:(\d+)\s*천)?\s*원?/);
   if (manMatch) {
     let val = Math.round(parseFloat(manMatch[1]) * 10000);
@@ -89,13 +171,11 @@ function parseKoreanAmount(text) {
     return val;
   }
 
-  // 2) "180000원" 또는 5자리 이상 숫자
   const rawNumMatch = normalized.match(/(\d{4,7})\s*원?/);
   if (rawNumMatch) {
     return parseInt(rawNumMatch[1], 10);
   }
 
-  // 3) 한글 수사 ("십팔만원", "이십사만원", "십육만원", "십오만원")
   const korDigits = { 일: 1, 이: 2, 삼: 3, 사: 4, 오: 5, 육: 6, 륙: 6, 칠: 7, 팔: 8, 구: 9 };
   const korManMatch = normalized.match(/([일이삼사오육륙칠팔구]?십[일이삼사오육륙칠팔구]?|[일이삼사오육륙칠팔구])\s*만\s*원?/);
   if (korManMatch) {
@@ -113,28 +193,59 @@ function parseKoreanAmount(text) {
   return null;
 }
 
-function parseKoreanDate(text, todayStr = getTodayStr()) {
+function parseKoreanDate(text, todayStr = getTodayStr(), isFutureIntent = false) {
   const [y, m, d] = todayStr.split('-').map(Number);
   const base = new Date(y, m - 1, d);
+  const todayDow = base.getDay();
 
   if (text.includes('그저께') || text.includes('그제')) {
     base.setDate(base.getDate() - 2);
-  } else if (text.includes('어제')) {
+    return `${base.getFullYear()}-${pad2(base.getMonth() + 1)}-${pad2(base.getDate())}`;
+  }
+  if (text.includes('어제')) {
     base.setDate(base.getDate() - 1);
-  } else if (text.includes('모레')) {
+    return `${base.getFullYear()}-${pad2(base.getMonth() + 1)}-${pad2(base.getDate())}`;
+  }
+  if (text.includes('모레')) {
     base.setDate(base.getDate() + 2);
-  } else if (text.includes('내일')) {
+    return `${base.getFullYear()}-${pad2(base.getMonth() + 1)}-${pad2(base.getDate())}`;
+  }
+  if (text.includes('내일')) {
     base.setDate(base.getDate() + 1);
-  } else {
-    const mdMatch = text.match(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/);
-    if (mdMatch) {
-      const mm = Math.min(12, Math.max(1, parseInt(mdMatch[1], 10)));
-      const dd = Math.min(31, Math.max(1, parseInt(mdMatch[2], 10)));
-      return `${y}-${pad2(mm)}-${pad2(dd)}`;
-    }
+    return `${base.getFullYear()}-${pad2(base.getMonth() + 1)}-${pad2(base.getDate())}`;
   }
 
-  return `${base.getFullYear()}-${pad2(base.getMonth() + 1)}-${pad2(base.getDate())}`;
+  // 명시적 "12월 20일"
+  const mdMatch = text.match(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/);
+  if (mdMatch) {
+    const mm = Math.min(12, Math.max(1, parseInt(mdMatch[1], 10)));
+    const dd = Math.min(31, Math.max(1, parseInt(mdMatch[2], 10)));
+    return `${y}-${pad2(mm)}-${pad2(dd)}`;
+  }
+
+  // 요일 표현 ("목요일에 수업했어", "지난주 수요일", "다음주 월요일")
+  const dowMap = { 일: 0, 월: 1, 화: 2, 수: 3, 목: 4, 금: 5, 토: 6 };
+  const dowMatch = text.match(/(지난\s*주|저번\s*주|다음\s*주|이번\s*주)?\s*([일월화수목금토])요일/);
+  if (dowMatch) {
+    const prefix = (dowMatch[1] || '').replace(/\s+/g, '');
+    const targetDow = dowMap[dowMatch[2]];
+    let diff = targetDow - todayDow;
+
+    if (prefix === '지난주' || prefix === '저번주') {
+      diff -= 7;
+    } else if (prefix === '다음주') {
+      diff += 7;
+    } else if (!prefix) {
+      // 수식어 없이 "목요일에 수업했어" -> 과거/완료면 최근 지난 목요일, 예약/예정이면 다가오는 목요일
+      if (isFutureIntent && diff < 0) diff += 7;
+      if (!isFutureIntent && diff > 0) diff -= 7;
+    }
+
+    base.setDate(base.getDate() + diff);
+    return `${base.getFullYear()}-${pad2(base.getMonth() + 1)}-${pad2(base.getDate())}`;
+  }
+
+  return todayStr;
 }
 
 function parseKoreanTime(text, fallbackTime = '') {
@@ -147,34 +258,21 @@ function parseKoreanTime(text, fallbackTime = '') {
   return `${pad2(Math.min(23, hour))}:${pad2(Math.min(59, min))}`;
 }
 
-function matchStudentFromText(text, students) {
-  const clean = text.replace(/\s+/g, '');
-  // 1) 전체 이름 정확 포함
-  for (const s of students) {
-    if (clean.includes(s.name.replace(/\s+/g, ''))) return s;
-  }
-  // 2) 성 제외한 이름(2글자 이상) 포함 (예: "서윤이" -> "김서윤")
-  for (const s of students) {
-    const given = s.name.trim().slice(1);
-    if (given.length >= 2 && clean.includes(given)) return s;
-  }
-  return null;
-}
-
 export function parseVoiceCommandLocal(transcript, students = []) {
   const text = (transcript || '').trim();
   const today = getTodayStr();
   const matchedStudent = matchStudentFromText(text, students);
-  const dateStr = parseKoreanDate(text, today);
-  const amount = parseKoreanAmount(text);
 
-  const isPayment = /(입금|납부|결제|수업료|수강료|레슨비|선불|완납|냈어|들어왔|받았)/.test(text);
+  const isPayment = /(입금|납부|결제|수업료|수강료|레슨비|선불|완납|냈|들어왔|받았)/.test(text);
   const isAbsent = /(결석|못\s*왔|안\s*왔|쉬었|휴강|이월)/.test(text);
   const isCancel = /(취소)/.test(text);
   const isMakeup = /(보강)/.test(text);
   const isSchedule = /(예정|잡아|예약|스케줄)/.test(text);
-  const isLesson = /(출석|수업\s*했|레슨\s*했|왔어|완료|통과|진도|메모|적어)/.test(text);
+  // 말끝이 살짝 잘린 "출석 체", "수업 했" 까지 폭넓게 인식
+  const isLesson = /(출석|수업|레슨|왔어|완료|통과|진도|메모|적어|체크)/.test(text);
 
+  const dateStr = parseKoreanDate(text, today, isSchedule);
+  const amount = parseKoreanAmount(text);
   const actions = [];
 
   if (!matchedStudent) {
@@ -220,9 +318,8 @@ export function parseVoiceCommandLocal(transcript, students = []) {
     const memoMatch = text.match(/(.+?)(?:이라고|라고)?\s*(?:메모|기록|적어)/);
     if (memoMatch) {
       memo = memoMatch[1]
-        .replace(matchedStudent.name, '')
-        .replace(matchedStudent.name.slice(1), '')
-        .replace(/(오늘|어제|내일|출석하고|출석|수업하고)/g, '')
+        .replace(new RegExp(matchedStudent.name.split('').join('\\s*'), 'gi'), '')
+        .replace(/(오늘|어제|내일|[일월화수목금토]요일에?|\s*출석하고|\s*출석|\s*수업하고)/g, '')
         .trim();
     }
 
@@ -238,7 +335,6 @@ export function parseVoiceCommandLocal(transcript, students = []) {
   }
 
   if (actions.length === 0) {
-    // 금액이 있으면 입금으로, 아니면 출석으로 기본 추론
     if (amount !== null) {
       const isMonthly = matchedStudent.billing_type === 'monthly';
       actions.push({
@@ -264,8 +360,8 @@ export function parseVoiceCommandLocal(transcript, students = []) {
   const first = actions[0];
   const summary =
     first.type === 'payment'
-      ? `${matchedStudent.name} 학생 ${formatCurrency(first.paid_amount)} 입금${actions.length > 1 ? ` 외 ${actions.length - 1}건` : ''}으로 정리했어요.`
-      : `${matchedStudent.name} 학생 수업 기록을 정리했어요.`;
+      ? `${matchedStudent.name} 학생 ${formatCurrency(first.paid_amount)} 입금(${first.paid_at})${actions.length > 1 ? ` 외 ${actions.length - 1}건` : ''}으로 정리했어요.`
+      : `${matchedStudent.name} 학생 ${first.lesson_date} 수업 기록을 정리했어요.`;
 
   return {
     understood: true,

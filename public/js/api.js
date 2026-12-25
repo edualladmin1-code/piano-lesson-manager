@@ -387,15 +387,16 @@ export async function analyzeVoiceCommand({ transcript, today, dayOfWeekName, st
     }
   }
 
-  if (res.status === 503 && data?.code === 'NO_GEMINI_KEY') {
-    return {
-      engine: 'local-fallback',
-      keyMissing: true,
-      result: parseVoiceCommandLocal(transcript, students)
-    };
-  }
-
-  if (!res.ok) {
+  if ((res.status === 503 && data?.code === 'NO_GEMINI_KEY') || data?.code === 'GEMINI_ERROR' || !res.ok) {
+    const localResult = parseVoiceCommandLocal(transcript, students);
+    if (localResult.understood || res.status === 503) {
+      return {
+        engine: 'local-fallback',
+        keyMissing: res.status === 503,
+        fallbackReason: data?.error || '',
+        result: localResult
+      };
+    }
     const err = new Error((data && data.error) || `AI 음성 분석 실패 (${res.status})`);
     err.status = res.status;
     throw err;
