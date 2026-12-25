@@ -1,4 +1,5 @@
 import { buildDemoSeed } from './utils.js';
+import { parseVoiceCommandLocal } from './voice.js';
 
 const DEMO_STORAGE_KEY = 'atelier_piano_demo_db_v3';
 
@@ -356,4 +357,53 @@ export async function deletePayment(id) {
   }
   await fetchJson(`/api/payments?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
   return true;
+}
+
+// ---------------- AI Voice Command ----------------
+
+export async function analyzeVoiceCommand({ transcript, today, dayOfWeekName, students }) {
+  if (demoMode) {
+    return {
+      engine: 'local-preview',
+      keyMissing: false,
+      result: parseVoiceCommandLocal(transcript, students)
+    };
+  }
+
+  const res = await fetch('/api/voice', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ transcript, today, dayOfWeekName, students })
+  });
+
+  const text = await res.text();
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+
+  if (res.status === 503 && data?.code === 'NO_GEMINI_KEY') {
+    return {
+      engine: 'local-fallback',
+      keyMissing: true,
+      result: parseVoiceCommandLocal(transcript, students)
+    };
+  }
+
+  if (!res.ok) {
+    const err = new Error((data && data.error) || `AI 음성 분석 실패 (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+
+  return {
+    engine: data?.engine || 'gemini',
+    keyMissing: false,
+    result: data?.result
+  };
 }

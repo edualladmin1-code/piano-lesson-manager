@@ -57,8 +57,9 @@ git push -u origin main
 | Name | Value |
 | --- | --- |
 | `SUPABASE_URL` | 1단계에서 복사한 Project URL |
-| `SUPABASE_SERVICE_ROLE_KEY` | 1단계에서 복사한 `service_role` 키 |
+| `SUPABASE_SERVICE_ROLE_KEY` | 1단계에서 복사한 `service_role` (또는 `sb_secret_...`) 키 |
 | `APP_PASSWORD` | 아내분이 로그인할 비밀번호 (예: `piano2026!`) |
+| `GEMINI_API_KEY` | (AI 음성비서용) [Google AI Studio](https://aistudio.google.com/apikey)에서 무료 발급한 Gemini API 키 |
 
 4. **Deploy** 버튼을 누르면 약 10~20초 만에 전용 주소(`https://piano-lesson-manager-xxxx.vercel.app`)가 생성됩니다!
 

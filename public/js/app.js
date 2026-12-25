@@ -1,4 +1,5 @@
 import {
+  analyzeVoiceCommand,
   checkAuthStatus,
   createLesson,
   createLessonsBulk,
@@ -20,6 +21,8 @@ import {
   updatePayment,
   updateStudent
 } from './api.js';
+
+import { createSpeechSession, isSpeechRecognitionSupported } from './voice.js';
 
 import {
   DAY_NAMES,
@@ -90,6 +93,7 @@ const ICONS = {
   message: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.5 8.5 0 01-12.5 7.5L3 20.5l1.6-4.7A8.5 8.5 0 1121 11.5z"/><path d="M8.5 11.5h.01M12 11.5h.01M15.5 11.5h.01" stroke-linecap="round" stroke-width="2.4"/></svg>`,
   chart: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h16"/><rect x="6" y="12" width="3" height="8" rx="1"/><rect x="11" y="7" width="3" height="13" rx="1"/><rect x="16" y="4" width="3" height="16" rx="1"/></svg>`,
   copy: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>`,
+  mic: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5 10.5a7 7 0 0014 0M12 17.5v4M8.5 21.5h7" stroke-linecap="round"/></svg>`,
   lock: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>`,
   plus: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>`,
   close: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18"/></svg>`
@@ -332,6 +336,12 @@ function render() {
           ${pageHtml}
         </main>
       </div>
+
+      <button type="button" class="voice-fab" data-action="open-voice-modal" title="AI 음성 비서로 말해서 입력하기">
+        <span class="voice-fab-dot"></span>
+        ${ICONS.mic}
+        <span>말로 입력</span>
+      </button>
 
       <nav class="bottom-nav">
         ${navItems
@@ -1414,8 +1424,488 @@ function renderRevenue() {
 
 // ---------------- Modals ----------------
 
+let activeSpeechSession = null;
+
+function stopActiveSpeech() {
+  if (activeSpeechSession) {
+    activeSpeechSession.abort();
+    activeSpeechSession = null;
+  }
+}
+
 function closeModal() {
+  stopActiveSpeech();
   modalRoot.innerHTML = '';
+}
+
+function openVoiceModal() {
+  const speechSupported = isSpeechRecognitionSupported();
+  const activeStudents = state.students.filter((s) => s.status === 'active');
+  const s1 = activeStudents[0]?.name || '김서윤';
+  const s1Man = Math.round(((activeStudents[0]?.monthly_fee || 180000) / 10000));
+  const s2 = activeStudents[1]?.name || s1;
+
+  const examples = [
+    `${s1} 수업료 ${s1Man}만원 입금됐어`,
+    `${s1} 오늘 출석하고 체르니 진도 잘 나갔다고 메모해줘`,
+    `${s2} 오늘 결석`
+  ];
+
+  openModal(`
+    <div class="modal-header">
+      <div style="display:flex;align-items:center;gap:8px">
+        <h3 style="margin:0">AI 음성 비서 (말로 입력)</h3>
+        <span class="badge badge-makeup">Gemini AI</span>
+      </div>
+      <button class="btn btn-ghost btn-xs" data-close-modal>${ICONS.close}</button>
+    </div>
+
+    <div class="voice-stage">
+      <button type="button" class="voice-mic-btn" id="btn-voice-mic" title="마이크 눌러서 말하기">
+        ${ICONS.mic}
+      </button>
+      <div class="voice-status-text" id="voice-status-text">
+        ${speechSupported ? '마이크 버튼을 누르고 편하게 말씀해 주세요' : '아래 입력창에 말씀하실 내용을 적어 주세요'}
+      </div>
+      <div class="voice-sub-text" id="voice-sub-text">
+        예: "${escapeHtml(s1)} 수업료 18만원 입금됐어" · "${escapeHtml(s2)} 오늘 출석했어"
+      </div>
+    </div>
+
+    <div class="voice-chips" id="voice-example-chips">
+      ${examples
+        .map(
+          (ex) => `<button type="button" class="voice-chip" data-voice-example="${escapeHtml(ex)}">“${escapeHtml(ex)}”</button>`
+        )
+        .join('')}
+    </div>
+
+    <form id="voice-analyze-form" class="voice-input-row">
+      <input
+        id="voice-transcript-input"
+        type="text"
+        placeholder="말씀하신 내용이 여기에 표시됩니다 (직접 입력·수정 가능)"
+        autocomplete="off"
+      />
+      <button type="submit" class="btn btn-dark" id="btn-voice-analyze">AI 분석</button>
+    </form>
+
+    <div id="voice-result-area"></div>
+
+    <div class="modal-footer">
+      <span style="font-size:0.77rem;color:var(--text-muted)">반영 전 항상 확인 카드가 먼저 표시됩니다</span>
+      <div class="modal-footer-right">
+        <button type="button" class="btn btn-secondary" data-close-modal>닫기</button>
+        <button type="button" class="btn btn-primary" id="btn-voice-apply" style="display:none">✓ 확인 후 바로 반영</button>
+      </div>
+    </div>
+  `);
+
+  const micBtn = document.getElementById('btn-voice-mic');
+  const statusTextEl = document.getElementById('voice-status-text');
+  const subTextEl = document.getElementById('voice-sub-text');
+  const transcriptInput = document.getElementById('voice-transcript-input');
+  const analyzeBtn = document.getElementById('btn-voice-analyze');
+  const resultArea = document.getElementById('voice-result-area');
+  const applyBtn = document.getElementById('btn-voice-apply');
+
+  let currentActions = [];
+  let isListening = false;
+
+  const setListeningUi = (listening) => {
+    isListening = listening;
+    if (!micBtn) return;
+    if (listening) {
+      micBtn.classList.add('listening');
+      statusTextEl.textContent = '듣고 있어요... 지금 말씀해 주세요!';
+      subTextEl.textContent = '말씀이 끝나면 자동으로 AI가 내용을 분석합니다 (다시 누르면 종료)';
+    } else {
+      micBtn.classList.remove('listening');
+      statusTextEl.textContent = '마이크 버튼을 누르고 편하게 말씀해 주세요';
+      subTextEl.textContent = `예: "${s1} 수업료 18만원 입금됐어"`;
+    }
+  };
+
+  const renderActionCards = (analysisResponse) => {
+    const { engine, keyMissing, result } = analysisResponse;
+    currentActions = Array.isArray(result?.actions) ? result.actions : [];
+
+    const engineNotice = keyMissing
+      ? `<div class="setup-box" style="margin-bottom:10px;padding:10px 12px;font-size:0.8rem">
+           💡 아직 Vercel에 <code>GEMINI_API_KEY</code>가 설정되지 않아 <b>기본 한국어 분석 모드</b>로 처리했습니다. 키를 추가하면 복잡한 문장도 Gemini AI가 분석합니다.
+         </div>`
+      : engine === 'local-preview'
+        ? `<div style="font-size:0.76rem;color:var(--warning);margin-bottom:8px">💡 로컬 미리보기에서는 내장 한국어 파서로 체험하며, 실제 배포 시 Gemini AI가 동작합니다.</div>`
+        : '';
+
+    if (!result?.understood || currentActions.length === 0) {
+      applyBtn.style.display = 'none';
+      resultArea.innerHTML = `
+        ${engineNotice}
+        <div class="setup-box" style="margin:0;color:var(--danger);background:var(--danger-bg);border-color:#f3d2d2">
+          ${escapeHtml(result?.summary || '명령을 이해하지 못했어요. 학생 이름과 내용(입금/출석/결석)을 포함해 다시 말씀해 주세요.')}
+        </div>
+      `;
+      return;
+    }
+
+    const studentOptionsHtml = (selectedId) =>
+      [
+        `<option value="">-- 학생 선택 --</option>`,
+        ...state.students.map(
+          (s) => `<option value="${s.id}" ${s.id === selectedId ? 'selected' : ''}>${escapeHtml(s.name)}</option>`
+        )
+      ].join('');
+
+    resultArea.innerHTML = `
+      ${engineNotice}
+      <div style="background:var(--success-bg);color:var(--success);padding:10px 13px;border-radius:10px;font-size:0.86rem;font-weight:600">
+        ✨ ${escapeHtml(result.summary || '아래 내용으로 반영할까요?')}
+      </div>
+      <div class="voice-action-list">
+        ${currentActions
+          .map((act, idx) => {
+            if (act.type === 'payment') {
+              const matchedSt = getStudentById(act.student_id);
+              const isMonthly = matchedSt?.billing_type === 'monthly';
+              const amount = act.paid_amount ?? matchedSt?.monthly_fee ?? 160000;
+              const paidAt = act.paid_at || getTodayStr();
+              const method = act.payment_method || 'transfer';
+              const lessonsAdded = isMonthly ? 0 : act.lessons_added ?? matchedSt?.lessons_per_cycle ?? 4;
+
+              return `
+              <div class="voice-action-card" data-act-idx="${idx}">
+                <div class="voice-action-head">
+                  <label style="display:flex;align-items:center;gap:7px;font-weight:700;font-size:0.9rem;cursor:pointer">
+                    <input type="checkbox" class="va-enabled" checked style="width:auto" />
+                    <span class="badge badge-paid">수강료 입금</span>
+                  </label>
+                  ${act.warning ? `<span style="font-size:0.76rem;color:var(--danger)">${escapeHtml(act.warning)}</span>` : ''}
+                </div>
+                <div class="form-grid" style="gap:9px">
+                  <div class="form-field">
+                    <label>학생</label>
+                    <select class="va-student">${studentOptionsHtml(act.student_id)}</select>
+                  </div>
+                  <div class="form-field">
+                    <label>입금액 (원)</label>
+                    <input type="number" class="va-amount" step="1000" value="${Number(amount) || 0}" />
+                  </div>
+                  <div class="form-field">
+                    <label>입금일</label>
+                    <input type="date" class="va-date" value="${escapeHtml(paidAt)}" />
+                  </div>
+                  <div class="form-field">
+                    <label>결제 수단 / 충전</label>
+                    <div style="display:flex;gap:6px">
+                      <select class="va-method" style="flex:1">
+                        ${Object.entries(PAYMENT_METHOD_LABELS)
+                          .map(([k, v]) => `<option value="${k}" ${method === k ? 'selected' : ''}>${v}</option>`)
+                          .join('')}
+                      </select>
+                      <input type="number" class="va-lessons" min="0" max="50" value="${lessonsAdded}" title="충전 횟수 (월정기는 0)" style="width:74px" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            `;
+            }
+
+            if (act.type === 'lesson') {
+              const lessonDate = act.lesson_date || getTodayStr();
+              const lessonStatus = act.lesson_status || 'completed';
+              const matchedSt = getStudentById(act.student_id);
+              const lessonTime = act.lesson_time || matchedSt?.lesson_time || '';
+
+              return `
+              <div class="voice-action-card" data-act-idx="${idx}">
+                <div class="voice-action-head">
+                  <label style="display:flex;align-items:center;gap:7px;font-weight:700;font-size:0.9rem;cursor:pointer">
+                    <input type="checkbox" class="va-enabled" checked style="width:auto" />
+                    <span class="badge badge-makeup">출석 · 수업 기록</span>
+                  </label>
+                  ${act.warning ? `<span style="font-size:0.76rem;color:var(--danger)">${escapeHtml(act.warning)}</span>` : ''}
+                </div>
+                <div class="form-grid" style="gap:9px">
+                  <div class="form-field">
+                    <label>학생</label>
+                    <select class="va-student">${studentOptionsHtml(act.student_id)}</select>
+                  </div>
+                  <div class="form-field">
+                    <label>출석 상태</label>
+                    <select class="va-status">
+                      ${Object.entries(LESSON_STATUS_LABELS)
+                        .map(([k, v]) => `<option value="${k}" ${lessonStatus === k ? 'selected' : ''}>${v}</option>`)
+                        .join('')}
+                    </select>
+                  </div>
+                  <div class="form-field">
+                    <label>수업 날짜</label>
+                    <input type="date" class="va-date" value="${escapeHtml(lessonDate)}" />
+                  </div>
+                  <div class="form-field">
+                    <label>시간</label>
+                    <input type="time" class="va-time" value="${escapeHtml(lessonTime)}" />
+                  </div>
+                  <div class="form-field full">
+                    <label>레슨 메모</label>
+                    <input type="text" class="va-memo" value="${escapeHtml(act.memo || '')}" placeholder="진도·메모 (선택)" />
+                  </div>
+                </div>
+              </div>
+            `;
+            }
+
+            // create_student
+            return `
+              <div class="voice-action-card" data-act-idx="${idx}">
+                <div class="voice-action-head">
+                  <label style="display:flex;align-items:center;gap:7px;font-weight:700;font-size:0.9rem;cursor:pointer">
+                    <input type="checkbox" class="va-enabled" checked style="width:auto" />
+                    <span class="badge badge-scheduled">새 학생 등록</span>
+                  </label>
+                </div>
+                <div class="form-grid" style="gap:9px">
+                  <div class="form-field">
+                    <label>학생 이름</label>
+                    <input type="text" class="va-new-name" value="${escapeHtml(act.student_name || '')}" />
+                  </div>
+                  <div class="form-field">
+                    <label>수강료 (원)</label>
+                    <input type="number" class="va-amount" step="1000" value="${Number(act.monthly_fee) || 160000}" />
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+
+    applyBtn.style.display = '';
+  };
+
+  const runAnalysis = async (rawText) => {
+    const text = (rawText || '').trim();
+    if (!text) {
+      showToast('말씀하시거나 명령을 입력해 주세요.', true);
+      return;
+    }
+
+    analyzeBtn.disabled = true;
+    analyzeBtn.textContent = '분석 중...';
+    applyBtn.style.display = 'none';
+    resultArea.innerHTML = `<p style="text-align:center;color:var(--text-secondary);font-size:0.88rem;margin:14px 0">AI가 말씀하신 내용을 정리하고 있어요...</p>`;
+
+    try {
+      const today = getTodayStr();
+      const dowName = DAY_NAMES[new Date().getDay()];
+      const response = await analyzeVoiceCommand({
+        transcript: text,
+        today,
+        dayOfWeekName: dowName,
+        students: state.students
+      });
+      renderActionCards(response);
+    } catch (err) {
+      resultArea.innerHTML = `
+        <div class="setup-box" style="margin:0;color:var(--danger);background:var(--danger-bg);border-color:#f3d2d2">
+          ${escapeHtml(err.message || '음성 명령 분석에 실패했습니다.')}
+        </div>
+      `;
+    } finally {
+      analyzeBtn.disabled = false;
+      analyzeBtn.textContent = 'AI 분석';
+    }
+  };
+
+  micBtn.addEventListener('click', () => {
+    if (isListening) {
+      if (activeSpeechSession) activeSpeechSession.stop();
+      setListeningUi(false);
+      return;
+    }
+
+    setListeningUi(true);
+    activeSpeechSession = createSpeechSession({
+      onInterim(text) {
+        transcriptInput.value = text;
+      },
+      onFinal(finalText) {
+        transcriptInput.value = finalText;
+        runAnalysis(finalText);
+      },
+      onError(errMsg) {
+        setListeningUi(false);
+        showToast(errMsg, true);
+      },
+      onEnd() {
+        setListeningUi(false);
+        activeSpeechSession = null;
+      }
+    });
+
+    if (!activeSpeechSession) {
+      setListeningUi(false);
+      transcriptInput.focus();
+    }
+  });
+
+  document.getElementById('voice-example-chips').addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-voice-example]');
+    if (!chip) return;
+    transcriptInput.value = chip.dataset.voiceExample;
+    runAnalysis(transcriptInput.value);
+  });
+
+  document.getElementById('voice-analyze-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (isListening && activeSpeechSession) {
+      activeSpeechSession.stop();
+      setListeningUi(false);
+    }
+    runAnalysis(transcriptInput.value);
+  });
+
+  applyBtn.addEventListener('click', async () => {
+    const cards = [...resultArea.querySelectorAll('.voice-action-card')];
+    const toExecute = [];
+
+    for (const card of cards) {
+      const enabled = card.querySelector('.va-enabled')?.checked;
+      if (!enabled) continue;
+      const idx = Number(card.dataset.actIdx);
+      const baseAct = currentActions[idx];
+      if (!baseAct) continue;
+
+      if (baseAct.type === 'payment') {
+        const studentId = card.querySelector('.va-student')?.value;
+        if (!studentId) {
+          showToast('입금할 학생을 선택해 주세요.', true);
+          return;
+        }
+        toExecute.push({
+          type: 'payment',
+          studentId,
+          amount: Number(card.querySelector('.va-amount')?.value) || 0,
+          paidAt: card.querySelector('.va-date')?.value || getTodayStr(),
+          method: card.querySelector('.va-method')?.value || 'transfer',
+          lessonsAdded: Number(card.querySelector('.va-lessons')?.value) || 0,
+          memo: baseAct.memo || '음성 입력'
+        });
+      } else if (baseAct.type === 'lesson') {
+        const studentId = card.querySelector('.va-student')?.value;
+        if (!studentId) {
+          showToast('수업을 기록할 학생을 선택해 주세요.', true);
+          return;
+        }
+        toExecute.push({
+          type: 'lesson',
+          studentId,
+          status: card.querySelector('.va-status')?.value || 'completed',
+          lessonDate: card.querySelector('.va-date')?.value || getTodayStr(),
+          lessonTime: card.querySelector('.va-time')?.value || '',
+          memo: (card.querySelector('.va-memo')?.value || '').trim()
+        });
+      } else if (baseAct.type === 'create_student') {
+        const newName = (card.querySelector('.va-new-name')?.value || '').trim();
+        if (!newName) {
+          showToast('새 학생 이름을 입력해 주세요.', true);
+          return;
+        }
+        toExecute.push({
+          type: 'create_student',
+          raw: baseAct,
+          name: newName,
+          monthlyFee: Number(card.querySelector('.va-amount')?.value) || 160000
+        });
+      }
+    }
+
+    if (toExecute.length === 0) {
+      showToast('반영할 항목을 하나 이상 체크해 주세요.', true);
+      return;
+    }
+
+    applyBtn.disabled = true;
+    applyBtn.textContent = '저장 중...';
+
+    try {
+      for (const item of toExecute) {
+        if (item.type === 'payment') {
+          const st = getStudentById(item.studentId);
+          const isMonthly = st?.billing_type === 'monthly';
+          const credit = st ? computeStudentCredit(st, state.allLessons, state.allPayments) : null;
+          await createPayment({
+            student_id: item.studentId,
+            billing_month: item.paidAt.slice(0, 7),
+            expected_amount: item.amount,
+            paid_amount: item.amount,
+            lessons_added: isMonthly ? 0 : item.lessonsAdded,
+            cycle_number: credit?.nextCycleNumber || 1,
+            status: 'paid',
+            paid_at: item.paidAt,
+            payment_method: item.method,
+            memo: item.memo
+          });
+        } else if (item.type === 'lesson') {
+          // 같은 날짜에 예정(scheduled)된 수업이 이미 있으면 중복 추가 대신 상태 업데이트
+          const existingScheduled =
+            item.status !== 'scheduled'
+              ? state.allLessons.find(
+                  (l) =>
+                    l.student_id === item.studentId &&
+                    l.lesson_date === item.lessonDate &&
+                    l.status === 'scheduled'
+                )
+              : null;
+
+          const counts = item.status === 'completed' || item.status === 'makeup';
+          if (existingScheduled) {
+            await updateLesson(existingScheduled.id, {
+              status: item.status,
+              lesson_time: item.lessonTime || existingScheduled.lesson_time,
+              counts_toward_cycle: counts,
+              memo: item.memo || existingScheduled.memo || ''
+            });
+          } else {
+            await createLesson({
+              student_id: item.studentId,
+              lesson_date: item.lessonDate,
+              lesson_time: item.lessonTime,
+              billing_month: item.lessonDate.slice(0, 7),
+              status: item.status,
+              counts_toward_cycle: counts,
+              memo: item.memo
+            });
+          }
+        } else if (item.type === 'create_student') {
+          await createStudent({
+            name: item.name,
+            billing_type: item.raw.billing_type === 'monthly' ? 'monthly' : 'cycle',
+            lessons_per_cycle: Number(item.raw.lessons_per_cycle) || 4,
+            monthly_fee: item.monthlyFee,
+            payment_day: Number(item.raw.payment_day) || 1,
+            schedule_days: Array.isArray(item.raw.schedule_days) ? item.raw.schedule_days : [],
+            lesson_time: item.raw.lesson_time || '15:00',
+            textbook: item.raw.textbook || '',
+            memo: item.raw.memo || '',
+            color: STUDENT_COLORS[state.students.length % STUDENT_COLORS.length],
+            status: 'active',
+            started_at: getTodayStr()
+          });
+        }
+      }
+
+      closeModal();
+      await refreshAll();
+      showToast(`음성 명령 ${toExecute.length}건이 정확하게 반영되었습니다!`);
+    } catch (err) {
+      showToast(err.message || '저장 중 오류가 발생했습니다.', true);
+      applyBtn.disabled = false;
+      applyBtn.textContent = '✓ 확인 후 바로 반영';
+    }
+  });
 }
 
 function openModal(html) {
@@ -2565,6 +3055,8 @@ function bindGlobalEvents() {
         openChargeModal(btn.dataset.studentId || null);
       } else if (action === 'open-message-modal') {
         openMessageModal(btn.dataset.studentId);
+      } else if (action === 'open-voice-modal') {
+        openVoiceModal();
       } else if (action === 'edit-payment-record') {
         const p = state.allPayments.find((x) => x.id === btn.dataset.id);
         if (p) openChargeModal(p.student_id, p);
